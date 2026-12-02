@@ -1,0 +1,3 @@
+kind: Breaking
+body: 'The catalog is a config directory, `/etc/controlplane` by default: `server.yml` and the optional `env_profiles.yml` and `host.yml` at the top, and one `catalog.d/<repo>.yml` per repo holding a `repo` block (with the new `github: owner/name`) and its `actions`. Action IDs are `<file name>.<action>`. Repo actions take their repository from the repo block: their `allow` rules may not name `repository`, and an action without `allow` accepts any workflow of its repo. `input_from` names an action of the same file and takes its `dir` and params; `env_profile` and `lock` are no longer copied. `-config` and `CONTROLPLANE_CONFIG` name the directory, and the package ships `server.yml` and `host.yml` as the example.'
+time: 2026-12-02T13:00:00.000000000Z

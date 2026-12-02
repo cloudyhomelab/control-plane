@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/cloudyhomelab/control-plane/internal/auth"
@@ -44,18 +45,20 @@ func (runs *fakeRuns) RunApprovals(_ context.Context, repository, runID string) 
 func newHarness(t *testing.T, mode string) *harness {
 	origin := testutil.NewTestRepo(t, map[string]string{"tf/fake-mode": mode + "\n"})
 	self, _ := os.Executable()
-	cfg, err := config.Parse([]byte(`
-server:
-  oidc_audience: aud
-  owners: { cloudyhomelab: {} }
-  cancel_grace: 2s
-  admins: [{ repository: cloudyhomelab/ops }]
-repos: { infra: { url: ` + origin + ` } }
-env_profiles:
-  fake: { set: { ` + testutil.FakeToolEnv + `: "1" } }
+	cfg, err := config.LoadFS(fstest.MapFS{
+		config.ServerFile: {Data: []byte(`
+oidc_audience: aud
+owners: { cloudyhomelab: {} }
+cancel_grace: 2s
+admins: [{ repository: cloudyhomelab/ops }]
+`)},
+		config.EnvProfilesFile: {Data: []byte(`
+fake: { set: { ` + testutil.FakeToolEnv + `: "1" } }
+`)},
+		"catalog.d/net.yml": {Data: []byte(`
+repo: { url: ` + origin + `, github: cloudyhomelab/infra }
 actions:
-  net.plan:
-    repo: infra
+  plan:
     dir: tf
     env_profile: fake
     lock: net
@@ -64,27 +67,32 @@ actions:
     steps:
       - [` + self + `, init]
       - [` + self + `, plan, "-out={{ .job_dir }}/tfplan", "-var=region={{ .region }}"]
-    allow: [{ repository: cloudyhomelab/infra }]
-  net.apply:
-    input_from: net.plan
+  apply:
+    input_from: plan
+    env_profile: fake
+    lock: net
     allowed_refs: ["refs/heads/main"]
     require_ref_match: true
     steps:
       - [` + self + `, apply, "{{ .region }}", "{{ .input_dir }}/tfplan"]
-    allow: [{ repository: cloudyhomelab/infra, environment: production }]
-  host.check:
+    allow: [{ environment: production }]
+`)},
+		config.HostFile: {Data: []byte(`
+actions:
+  check:
     steps:
       - [` + self + `, check, "{{ .target }}"]
     env_profile: fake
     params: { target: { type: enum, values: [disk, mem] } }
     allow: [{ repository: cloudyhomelab/app }]
-  host.gated:
+  gated:
     steps:
       - [` + self + `, gated]
     env_profile: fake
     approvers: [binarycodes, other-admin]
     allow: [{ repository: cloudyhomelab/app }]
-`))
+`)},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,6 +118,7 @@ var (
 	infraProd = map[string]string{"repository": "cloudyhomelab/infra", "repository_owner": "cloudyhomelab", "ref": "refs/heads/main", "environment": "production"}
 	infraPR   = map[string]string{"repository": "cloudyhomelab/infra", "repository_owner": "cloudyhomelab", "ref": "refs/pull/5/merge", "environment": "production"}
 	otherRepo = map[string]string{"repository": "cloudyhomelab/app", "repository_owner": "cloudyhomelab", "ref": "refs/heads/main"}
+	otherProd = map[string]string{"repository": "cloudyhomelab/app", "repository_owner": "cloudyhomelab", "ref": "refs/heads/main", "environment": "production"}
 	admin     = map[string]string{"repository": "cloudyhomelab/ops", "repository_owner": "cloudyhomelab"}
 )
 
@@ -225,6 +234,8 @@ func TestRejections(t *testing.T) {
 	testHarness.expect(401, map[string]string{"repository": "evil/x", "repository_owner": "evil"}, "GET", "/v1/actions", "")
 	testHarness.expect(404, infraPush, "POST", "/v1/actions/nope/jobs", `{}`)
 	testHarness.expect(403, otherRepo, "POST", "/v1/actions/net.plan/jobs", `{"params":{"region":"eu"}}`)
+	// net.apply's rule names only the environment; the repo block still binds it to its repo.
+	testHarness.expect(403, otherProd, "POST", "/v1/actions/net.apply/jobs", `{"input_job_id":"x"}`)
 	testHarness.expect(422, infraPush, "POST", "/v1/actions/net.plan/jobs", `{"params":{"region":"mars"}}`)
 	testHarness.expect(422, infraPush, "POST", "/v1/actions/net.plan/jobs", `{"params":{"region":"eu","x":"y"}}`)
 	testHarness.expect(422, infraPush, "POST", "/v1/actions/net.plan/jobs", `{"ref":"refs/tags/v1","params":{"region":"eu"}}`)

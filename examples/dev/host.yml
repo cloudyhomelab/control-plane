@@ -1,11 +1,5 @@
-# Minimal catalog for trying the control plane locally with -insecure-dev-auth.
-server:
-  oidc_audience: dev
-  owners:
-    cloudyhomelab: {}
-
 actions:
-  host.uptime:
+  uptime:
     description: Show how long this host has been up
     timeout: 1m
     steps:
@@ -13,7 +7,7 @@ actions:
     allow:
       - repository: cloudyhomelab/infra
 
-  host.disk:
+  disk:
     description: Show free space on one mount point
     timeout: 1m
     params:

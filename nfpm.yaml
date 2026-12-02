@@ -41,8 +41,13 @@ contents:
     file_info:
       mode: 0644
 
-  - src: ./examples/host-catalog.yml
-    dst: /usr/share/doc/controlplane/examples/catalog.yml
+  - src: ./examples/host-only/server.yml
+    dst: /usr/share/doc/controlplane/examples/server.yml
+    file_info:
+      mode: 0644
+
+  - src: ./examples/host-only/host.yml
+    dst: /usr/share/doc/controlplane/examples/host.yml
     file_info:
       mode: 0644
 

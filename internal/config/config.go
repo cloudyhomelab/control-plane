@@ -1,9 +1,9 @@
-// Package config loads and validates the action catalog.
+// Package config loads and validates the config directory: server settings, env profiles and
+// the action catalog.
 package config
 
 import (
 	"fmt"
-	"os"
 	"path"
 	"regexp"
 	"sort"
@@ -20,10 +20,14 @@ import (
 const GitHubIssuer = "https://token.actions.githubusercontent.com"
 
 type Config struct {
-	Server      Server                `yaml:"server"`
-	Repos       map[string]*Repo      `yaml:"repos"`
-	EnvProfiles map[string]EnvProfile `yaml:"env_profiles"`
-	Actions     map[string]*Action    `yaml:"actions"`
+	Server Server
+	// Repos are keyed by namespace.
+	Repos       map[string]*Repo
+	EnvProfiles map[string]EnvProfile
+	// Actions are keyed by ID, <namespace>.<action>.
+	Actions map[string]*Action
+	// Files are the files read, relative to the config directory.
+	Files []string
 }
 
 type Server struct {
@@ -46,7 +50,9 @@ type Owner struct {
 }
 
 type Repo struct {
-	URL            string `yaml:"url"`
+	URL string `yaml:"url"`
+	// GitHub is the repository as owner/name, the form of the token's repository claim.
+	GitHub         string `yaml:"github"`
 	DeployKeyFile  string `yaml:"deploy_key_file"`
 	KnownHostsFile string `yaml:"known_hosts_file"`
 	DefaultRef     string `yaml:"default_ref"`
@@ -61,9 +67,12 @@ type EnvProfile struct {
 }
 
 type Action struct {
-	Name        string          `yaml:"-"`
-	Description string          `yaml:"description"`
-	Repo        string          `yaml:"repo"`
+	Name string `yaml:"-"`
+	// File is the catalog file that defines the action, relative to the config directory.
+	File        string `yaml:"-"`
+	Description string `yaml:"description"`
+	// Repo is the namespace of the action's repo, empty for host actions.
+	Repo        string          `yaml:"-"`
 	Dir         string          `yaml:"dir"`
 	EnvProfile  string          `yaml:"env_profile"`
 	AllowedRefs policy.Patterns `yaml:"allowed_refs"`
@@ -73,6 +82,7 @@ type Action struct {
 	// Steps are argv lists run in order. Elements may be templates, each filling exactly one argv slot.
 	Steps [][]string `yaml:"steps"`
 	// InputFrom names the action whose job output this action reads, via {{ .input_dir }}.
+	// The catalog names an action of the same file; after loading it holds that action's ID.
 	InputFrom string `yaml:"input_from"`
 	// RequireRefMatch forces the token's ref to equal the job's ref.
 	RequireRefMatch bool          `yaml:"require_ref_match"`
@@ -101,28 +111,7 @@ func (duration *Duration) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-func Load(file string) (*Config, error) {
-	content, err := os.ReadFile(file)
-	if err != nil {
-		return nil, err
-	}
-	return Parse(content)
-}
-
-func Parse(content []byte) (*Config, error) {
-	var cfg Config
-	dec := yaml.NewDecoder(strings.NewReader(string(content)))
-	dec.KnownFields(true)
-	if err := dec.Decode(&cfg); err != nil {
-		return nil, err
-	}
-	if err := cfg.validate(); err != nil {
-		return nil, err
-	}
-	return &cfg, nil
-}
-
-func (cfg *Config) validate() error {
+func (cfg *Config) validateServer() error {
 	server := &cfg.Server
 	if server.OIDCIssuer == "" {
 		server.OIDCIssuer = GitHubIssuer
@@ -131,20 +120,20 @@ func (cfg *Config) validate() error {
 		server.OIDCJWKSURL = strings.TrimSuffix(server.OIDCIssuer, "/") + "/.well-known/jwks"
 	}
 	if server.OIDCAudience == "" {
-		return fmt.Errorf("server.oidc_audience is required")
+		return fmt.Errorf("oidc_audience is required")
 	}
 	if len(server.Owners) == 0 {
-		return fmt.Errorf("server.owners must name at least one owner")
+		return fmt.Errorf("owners must name at least one owner")
 	}
 	seen := map[string]string{}
 	for _, login := range server.OwnerLogins() {
 		if !loginPattern.MatchString(login) {
-			return fmt.Errorf("server.owners: %q is not a GitHub login", login)
+			return fmt.Errorf("owners: %q is not a GitHub login", login)
 		}
 		// Token claims carry one spelling, so a second casing could only ever be dead config.
 		folded := strings.ToLower(login)
 		if other, ok := seen[folded]; ok {
-			return fmt.Errorf("server.owners: %q and %q are the same GitHub login", other, login)
+			return fmt.Errorf("owners: %q and %q are the same GitHub login", other, login)
 		}
 		seen[folded] = login
 	}
@@ -159,31 +148,53 @@ func (cfg *Config) validate() error {
 	}
 	for index, rule := range server.Admins {
 		if err := rule.Validate(); err != nil {
-			return fmt.Errorf("server.admins[%d]: %w", index, err)
+			return fmt.Errorf("admins[%d]: %w", index, err)
 		}
 	}
-	for name, repo := range cfg.Repos {
-		if repo.URL == "" {
-			return fmt.Errorf("repos.%s: url is required", name)
-		}
-		if repo.DefaultRef == "" {
-			repo.DefaultRef = "refs/heads/main"
-		}
+	return nil
+}
+
+var githubRepoPattern = regexp.MustCompile(`^([^/]+)/([A-Za-z0-9._-]+)$`)
+
+func (cfg *Config) validateRepo(repo *Repo) error {
+	if repo.URL == "" {
+		return fmt.Errorf("url is required")
 	}
-	// Inherit from input actions before validating, so inherited settings are checked too.
-	for _, name := range cfg.actionNames() {
-		action := cfg.Actions[name]
-		action.Name = name
-		if action.InputFrom != "" {
-			if err := cfg.inherit(action); err != nil {
-				return fmt.Errorf("actions.%s: %w", name, err)
+	match := githubRepoPattern.FindStringSubmatch(repo.GitHub)
+	if match == nil || strings.Trim(match[2], ".") == "" {
+		return fmt.Errorf("github must be owner/name, got %q", repo.GitHub)
+	}
+	owner := match[1]
+	if _, ok := cfg.Server.Owners[owner]; !ok {
+		// Tokens carry the owner as server.yml spells it, so another casing would never match.
+		for login := range cfg.Server.Owners {
+			if strings.EqualFold(login, owner) {
+				return fmt.Errorf("github: owner %q is spelled %q in server.yml owners", owner, login)
 			}
 		}
+		return fmt.Errorf("github: owner %q is not in server.yml owners", owner)
 	}
-	for _, name := range cfg.actionNames() {
-		if err := cfg.validateAction(cfg.Actions[name]); err != nil {
-			return fmt.Errorf("actions.%s: %w", name, err)
+	if repo.DefaultRef == "" {
+		repo.DefaultRef = "refs/heads/main"
+	}
+	return nil
+}
+
+// bindRepo ties an action's allow rules to its repo: no rule may name a repository, and every
+// rule gets the repo's. No rules means any workflow of the repo.
+func bindRepo(action *Action, github string) error {
+	if action.Allow == nil {
+		action.Allow = []policy.Rule{{}}
+	} else if len(action.Allow) == 0 {
+		return fmt.Errorf("allow is empty; leave it out to accept any workflow of the repo")
+	} else if err := validateRules(action.Allow); err != nil {
+		return err
+	}
+	for index, rule := range action.Allow {
+		if _, ok := rule["repository"]; ok {
+			return fmt.Errorf("allow[%d]: repository comes from the repo block", index)
 		}
+		rule["repository"] = policy.Patterns{github}
 	}
 	return nil
 }
@@ -197,40 +208,31 @@ func (cfg *Config) actionNames() []string {
 	return names
 }
 
-// inherit fills an action from the action it reads input from. The repo and params always
-// come from the input action, because the job runs at the input job's commit with its values.
+// inherit fills an action from the action it reads input from. Its job runs at the input job's
+// commit with the input job's params, in the input action's dir: that is what was produced
+// there, so none of these may differ.
 func (cfg *Config) inherit(action *Action) error {
 	input, ok := cfg.Actions[action.InputFrom]
 	if !ok {
-		return fmt.Errorf("input_from: unknown action %q", action.InputFrom)
+		named := strings.TrimPrefix(action.InputFrom, action.Repo+".")
+		return fmt.Errorf("input_from: no action %q in this file", named)
 	}
 	if input.InputFrom != "" {
-		return fmt.Errorf("input_from: %s itself reads input; chains are not supported", action.InputFrom)
+		return fmt.Errorf("input_from: %s itself reads input; chains are not supported", input.Name)
 	}
-	if action.Repo != "" || len(action.Params) > 0 {
-		return fmt.Errorf("repo and params are inherited from %s", action.InputFrom)
+	if action.Dir != "" || action.Params != nil {
+		return fmt.Errorf("dir and params come from %s", input.Name)
 	}
-	action.Repo, action.Params = input.Repo, input.Params
-	if action.Dir == "" {
-		action.Dir = input.Dir
-	}
-	if action.EnvProfile == "" {
-		action.EnvProfile = input.EnvProfile
-	}
-	if action.Lock == "" {
-		action.Lock = input.Lock
-	}
+	action.Params, action.Dir = input.Params, input.Dir
 	return nil
 }
 
 func (cfg *Config) validateAction(action *Action) error {
 	if action.Repo == "" {
-		// Without a repo the steps run in an empty job dir, so refs do not apply.
-		if action.Dir != "" || len(action.AllowedRefs) > 0 || action.RequireRefMatch {
-			return fmt.Errorf("dir, allowed_refs and require_ref_match need a repo")
+		// Without a repo the steps run in an empty job dir, so refs and inputs do not apply.
+		if action.Dir != "" || len(action.AllowedRefs) > 0 || action.RequireRefMatch || action.InputFrom != "" {
+			return fmt.Errorf("dir, allowed_refs, require_ref_match and input_from need a repo")
 		}
-	} else if _, ok := cfg.Repos[action.Repo]; !ok {
-		return fmt.Errorf("unknown repo %q", action.Repo)
 	} else if len(action.AllowedRefs) == 0 {
 		return fmt.Errorf("allowed_refs is required")
 	}

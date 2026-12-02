@@ -1,0 +1,4 @@
+# Minimal config directory for trying the control plane locally with -insecure-dev-auth.
+oidc_audience: dev
+owners:
+  cloudyhomelab: {}

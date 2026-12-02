@@ -1,0 +1,11 @@
+# Named after the infra a profile reaches, not after the repo that uses it.
+infisical:
+  pass_through: [TF_VAR_infisical_project_id, TF_VAR_infisical_environment]
+  secrets: [TF_VAR_infisical_client_id, TF_VAR_infisical_client_secret]
+  set:
+    TF_IN_AUTOMATION: "1"
+    CHECKPOINT_DISABLE: "1"
+
+s3_publish:
+  pass_through: [AWS_ENDPOINT_URL, AWS_REGION]
+  secrets: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]

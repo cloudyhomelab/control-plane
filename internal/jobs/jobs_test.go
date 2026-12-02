@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/cloudyhomelab/control-plane/internal/config"
@@ -32,16 +33,19 @@ func setup(t *testing.T, mode string, maxJobs int) *env {
 	t.Helper()
 	origin := testutil.NewTestRepo(t, map[string]string{"tf/fake-mode": mode + "\n"})
 	self, _ := os.Executable()
-	cfg, err := config.Parse([]byte(`
-server: { oidc_audience: aud, owners: { cloudyhomelab: {} }, cancel_grace: 2s, max_concurrent_jobs: ` + itoa(maxJobs) + ` }
-repos: { infra: { url: ` + origin + ` } }
-env_profiles:
-  fake:
-    secrets: [FAKE_SECRET]
-    set: { ` + testutil.FakeToolEnv + `: "1" }
+	cfg, err := config.LoadFS(fstest.MapFS{
+		config.ServerFile: {Data: []byte(`
+{ oidc_audience: aud, owners: { cloudyhomelab: {} }, cancel_grace: 2s, max_concurrent_jobs: ` + itoa(maxJobs) + ` }
+`)},
+		config.EnvProfilesFile: {Data: []byte(`
+fake:
+  secrets: [FAKE_SECRET]
+  set: { ` + testutil.FakeToolEnv + `: "1" }
+`)},
+		"catalog.d/net.yml": {Data: []byte(`
+repo: { url: ` + origin + `, github: cloudyhomelab/infra }
 actions:
-  net.plan:
-    repo: infra
+  plan:
     dir: tf
     env_profile: fake
     lock: net
@@ -51,14 +55,15 @@ actions:
     steps:
       - [` + self + `, init, -input=false]
       - [` + self + `, plan, -input=false, "-out={{ .job_dir }}/tfplan", "-var=region={{ .region }}"]
-    allow: [{ repository: cloudyhomelab/infra }]
-  net.apply:
-    input_from: net.plan
+  apply:
+    input_from: plan
+    env_profile: fake
+    lock: net
     allowed_refs: ["refs/heads/main"]
     steps:
       - [` + self + `, apply, "{{ .input_dir }}/tfplan"]
-    allow: [{ repository: cloudyhomelab/infra }]
-`))
+`)},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +89,7 @@ func itoa(number int) string { return strconv.Itoa(number) }
 
 func (testEnv *env) submit(t *testing.T, action, inputJobID string) *Job {
 	t.Helper()
-	sha, err := testEnv.src.Resolve(context.Background(), "infra", "refs/heads/main")
+	sha, err := testEnv.src.Resolve(context.Background(), "net", "refs/heads/main")
 	if err != nil {
 		t.Fatal(err)
 	}

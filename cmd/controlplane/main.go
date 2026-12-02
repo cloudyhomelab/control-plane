@@ -34,11 +34,11 @@ func main() {
 }
 
 func run() error {
-	cfgFile := flag.String("config", "/etc/controlplane/catalog.yml", "catalog file")
+	cfgDir := flag.String("config", "/etc/controlplane", "config directory")
 	listen := flag.String("listen", "127.0.0.1:8080", "listen address")
 	dataDir := flag.String("data-dir", "/var/lib/controlplane", "state directory")
 	devAuth := flag.Bool("insecure-dev-auth", false, "accept unsigned base64 JSON claims as tokens (loopback only)")
-	check := flag.Bool("check", false, "validate the catalog and exit")
+	check := flag.Bool("check", false, "validate the config directory and exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 
@@ -47,12 +47,12 @@ func run() error {
 		return nil
 	}
 
-	cfg, err := config.Load(*cfgFile)
+	cfg, err := config.Load(*cfgDir)
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 	if *check {
-		fmt.Printf("%s: %d actions OK\n", *cfgFile, len(cfg.Actions))
+		printCheck(*cfgDir, cfg)
 		return nil
 	}
 
@@ -124,6 +124,23 @@ func run() error {
 	srv.Shutdown(shutdownCtx)
 	mgr.Shutdown()
 	return nil
+}
+
+func printCheck(dir string, cfg *config.Config) {
+	counts := map[string]int{}
+	for _, action := range cfg.Actions {
+		counts[action.File]++
+	}
+	for _, file := range cfg.Files {
+		path := filepath.Join(dir, file)
+		switch file {
+		case config.ServerFile, config.EnvProfilesFile:
+			fmt.Printf("%s: OK\n", path)
+		default:
+			fmt.Printf("%s: OK, actions: %d\n", path, counts[file])
+		}
+	}
+	fmt.Printf("%s: OK, actions: %d\n", dir, len(cfg.Actions))
 }
 
 func isLoopback(addr string) bool {
