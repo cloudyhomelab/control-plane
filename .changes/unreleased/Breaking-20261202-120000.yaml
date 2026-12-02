@@ -1,0 +1,3 @@
+kind: Breaking
+body: '`server.owners` replaces `server.allowed_org` and `server.github_token_env`: it lists every GitHub org or personal account whose repositories may call, each with its own optional `github_token_env` for reading run approvals. A catalog with the old keys fails to load; move `allowed_org: X` and `github_token_env: Y` to `owners: { X: { github_token_env: Y } }`.'
+time: 2026-12-02T12:00:00.000000000Z

@@ -234,8 +234,8 @@ Tip: `environment` is the strongest gate. It is only in the token when the job d
 `environment: production`, and GitHub's environment protection rules (required reviewers,
 branch restrictions) apply before the job gets a token.
 
-Separately, `server.allowed_org: cloudyhomelab` rejects every token from outside the org before
-any rule is checked.
+Separately, `server.owners` rejects every token from a repository whose owner (org or personal
+account) it does not list, before any rule is checked.
 
 #### Requiring specific approvers
 
@@ -265,11 +265,14 @@ someone not in the list approved, the error names who did.
 
 For public repositories the API works without a token, but anonymous calls are limited to 60
 per hour per IP. For private repositories, or to avoid that limit, give the server a token that
-can read Actions on the repo and name its variable in the catalog:
+can read Actions on the repo and name its variable under the repo's owner. A fine-grained token
+covers one owner, so each owner names its own:
 
 ```yaml
 server:
-  github_token_env: CONTROLPLANE_GITHUB_TOKEN   # value goes in /etc/controlplane/env
+  owners:
+    cloudyhomelab:
+      github_token_env: CONTROLPLANE_GITHUB_TOKEN_CLOUDYHOMELAB   # value goes in /etc/controlplane/env
 ```
 
 `server.github_api_url` defaults to `https://api.github.com`; change it for GitHub Enterprise.
@@ -517,9 +520,12 @@ sudo install -m 600 /dev/null /etc/controlplane/env
 sudoedit /etc/controlplane/env
 #   AWS_ACCESS_KEY_ID=...
 #   AWS_SECRET_ACCESS_KEY=...
+#   CONTROLPLANE_GITHUB_TOKEN_CLOUDYHOMELAB=...   # named by an owner's github_token_env
 ```
 
-A variable only reaches a command if an `env_profile` used by that action lists it.
+A variable only reaches a command if an `env_profile` used by that action lists it. The server
+reads the GitHub token variables itself, for approvals; no command sees them unless a profile
+lists them.
 
 ### Step 4: validate the catalog
 
@@ -576,7 +582,8 @@ In `catalog.yml`:
 ```yaml
 server:
   oidc_audience: controlplane_cloudyhome   # any string; must match the workflow
-  allowed_org: cloudyhomelab
+  owners:
+    cloudyhomelab: {}                      # orgs and personal accounts whose repos may call
 ```
 
 Workflows must ask GitHub for a token with this exact audience (the `audience` input below).
@@ -717,11 +724,11 @@ and an `apply` job on main that runs in the `production` environment and passes 
 | Symptom | Cause |
 |---|---|
 | `no OIDC token available` | Workflow is missing `permissions: id-token: write`. |
-| `401 invalid token` | Audience mismatch between workflow and `server.oidc_audience`, repo outside `allowed_org`, or an expired token. The server log says which. |
+| `401 invalid token` | Audience mismatch between workflow and `server.oidc_audience`, repo whose owner is not in `owners`, or an expired token. The server log says which. |
 | `403 forbidden` | No `allow` rule matched. Compare with `select * from audit order by id desc limit 5`, which records repository and subject. A common miss: `environment` is only in the token if the job declares `environment:`. |
 | `403 approval_required` | Action has `approvers`, but the calling job does not declare an `environment:`. |
 | `403 not_approved` | No one in `approvers` approved the job's environment in that run. The message says who did approve, if anyone. |
-| `502 approval_lookup_failed` | The server could not read the run's approvals from GitHub: network, rate limit, or a private repo without `github_token_env`. |
+| `502 approval_lookup_failed` | The server could not read the run's approvals from GitHub: network, rate limit, or a private repo whose owner has no `github_token_env`. |
 | `403 ref_mismatch` | Action has `require_ref_match` and the token's `ref` differs from the job's ref. |
 | `422 invalid_params` | Value outside the enum or pattern, missing required param, or unknown param. |
 | `422 ref_not_allowed` / `ref_unresolved` | Ref not in `allowed_refs`, or the server can't fetch it (deploy key, known_hosts, branch name). |

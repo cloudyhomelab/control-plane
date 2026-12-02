@@ -27,17 +27,21 @@ type Config struct {
 }
 
 type Server struct {
-	OIDCIssuer        string        `yaml:"oidc_issuer"`
-	OIDCJWKSURL       string        `yaml:"oidc_jwks_url"`
-	OIDCAudience      string        `yaml:"oidc_audience"`
-	AllowedOrg        string        `yaml:"allowed_org"`
-	MaxConcurrentJobs int           `yaml:"max_concurrent_jobs"`
-	CancelGrace       Duration      `yaml:"cancel_grace"`
-	Admins            []policy.Rule `yaml:"admins"`
+	OIDCIssuer   string `yaml:"oidc_issuer"`
+	OIDCJWKSURL  string `yaml:"oidc_jwks_url"`
+	OIDCAudience string `yaml:"oidc_audience"`
+	// Owners are keyed by GitHub login, org or user.
+	Owners            map[string]Owner `yaml:"owners"`
+	MaxConcurrentJobs int              `yaml:"max_concurrent_jobs"`
+	CancelGrace       Duration         `yaml:"cancel_grace"`
+	Admins            []policy.Rule    `yaml:"admins"`
 	// GitHubAPIURL is where workflow run approvals are read, for actions with approvers.
 	GitHubAPIURL string `yaml:"github_api_url"`
-	// GitHubTokenEnv names the server environment variable holding a GitHub token for that.
-	// Optional for public repositories; private ones need a token that can read Actions.
+}
+
+type Owner struct {
+	// GitHubTokenEnv names the server environment variable holding a GitHub token that can read
+	// this owner's workflow run approvals. Optional for public repositories.
 	GitHubTokenEnv string `yaml:"github_token_env"`
 }
 
@@ -129,8 +133,20 @@ func (cfg *Config) validate() error {
 	if server.OIDCAudience == "" {
 		return fmt.Errorf("server.oidc_audience is required")
 	}
-	if server.AllowedOrg == "" {
-		return fmt.Errorf("server.allowed_org is required")
+	if len(server.Owners) == 0 {
+		return fmt.Errorf("server.owners must name at least one owner")
+	}
+	seen := map[string]string{}
+	for _, login := range server.OwnerLogins() {
+		if !loginPattern.MatchString(login) {
+			return fmt.Errorf("server.owners: %q is not a GitHub login", login)
+		}
+		// Token claims carry one spelling, so a second casing could only ever be dead config.
+		folded := strings.ToLower(login)
+		if other, ok := seen[folded]; ok {
+			return fmt.Errorf("server.owners: %q and %q are the same GitHub login", other, login)
+		}
+		seen[folded] = login
 	}
 	if server.MaxConcurrentJobs <= 0 {
 		server.MaxConcurrentJobs = 4
@@ -273,6 +289,16 @@ func validateRules(rules []policy.Rule) error {
 }
 
 var loginPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$`)
+
+// OwnerLogins returns the allowed owners, sorted.
+func (server *Server) OwnerLogins() []string {
+	logins := make([]string, 0, len(server.Owners))
+	for login := range server.Owners {
+		logins = append(logins, login)
+	}
+	sort.Strings(logins)
+	return logins
+}
 
 // IsApprover reports whether login may approve this action's jobs. GitHub logins are case-insensitive.
 func (action *Action) IsApprover(login string) bool {

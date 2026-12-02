@@ -33,7 +33,7 @@ func setup(t *testing.T, mode string, maxJobs int) *env {
 	origin := testutil.NewTestRepo(t, map[string]string{"tf/fake-mode": mode + "\n"})
 	self, _ := os.Executable()
 	cfg, err := config.Parse([]byte(`
-server: { oidc_audience: aud, allowed_org: cloudyhomelab, cancel_grace: 2s, max_concurrent_jobs: ` + itoa(maxJobs) + ` }
+server: { oidc_audience: aud, owners: { cloudyhomelab: {} }, cancel_grace: 2s, max_concurrent_jobs: ` + itoa(maxJobs) + ` }
 repos: { infra: { url: ` + origin + ` } }
 env_profiles:
   fake:

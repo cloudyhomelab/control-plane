@@ -47,7 +47,7 @@ func newHarness(t *testing.T, mode string) *harness {
 	cfg, err := config.Parse([]byte(`
 server:
   oidc_audience: aud
-  allowed_org: cloudyhomelab
+  owners: { cloudyhomelab: {} }
   cancel_grace: 2s
   admins: [{ repository: cloudyhomelab/ops }]
 repos: { infra: { url: ` + origin + ` } }
@@ -96,7 +96,7 @@ actions:
 	src := source.New(data, cfg.Repos)
 	mgr := jobs.NewManager(cfg, store, src, data)
 	runs := &fakeRuns{approvals: map[string][]github.Approval{}}
-	srv := httptest.NewServer(New(cfg, store, mgr, src, auth.Dev{AllowedOrg: "cloudyhomelab"}, runs).Handler())
+	srv := httptest.NewServer(New(cfg, store, mgr, src, auth.Dev{Owners: []string{"cloudyhomelab"}}, runs).Handler())
 	t.Cleanup(func() {
 		srv.Close()
 		mgr.Shutdown()

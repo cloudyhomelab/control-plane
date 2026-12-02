@@ -1,6 +1,7 @@
 server:
   oidc_audience: controlplane_cloudyhome
-  allowed_org: cloudyhomelab
+  owners:
+    cloudyhomelab: {}
   max_concurrent_jobs: 4
 
 repos:

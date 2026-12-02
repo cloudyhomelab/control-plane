@@ -18,7 +18,7 @@ func TestRunApprovals(t *testing.T) {
 	}))
 	defer server.Close()
 
-	approvals, err := Client{APIURL: server.URL, Token: "tok"}.RunApprovals(context.Background(), "cloudyhomelab/homelab", "42")
+	approvals, err := Client{APIURL: server.URL, Tokens: map[string]string{"cloudyhomelab": "tok"}}.RunApprovals(context.Background(), "cloudyhomelab/homelab", "42")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,6 +27,13 @@ func TestRunApprovals(t *testing.T) {
 	}
 	if len(approvals) != 1 || approvals[0].Login != "binarycodes" || approvals[0].State != "approved" || approvals[0].Environments[0] != "production" {
 		t.Errorf("approvals = %+v", approvals)
+	}
+
+	if _, err := (Client{APIURL: server.URL, Tokens: map[string]string{"cloudyhomelab": "tok"}}).RunApprovals(context.Background(), "some-user/repo", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if gotAuth != "" {
+		t.Errorf("another owner's repository was sent token %q", gotAuth)
 	}
 }
 

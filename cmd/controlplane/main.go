@@ -56,16 +56,17 @@ func run() error {
 		return nil
 	}
 
+	owners := cfg.Server.OwnerLogins()
 	var verifier auth.Verifier
 	if *devAuth {
 		if !isLoopback(*listen) {
 			return errors.New("-insecure-dev-auth requires a loopback listen address")
 		}
 		slog.Warn("INSECURE dev auth enabled: tokens are not verified")
-		verifier = auth.Dev{AllowedOrg: cfg.Server.AllowedOrg}
+		verifier = auth.Dev{Owners: owners}
 	} else {
 		verifier = auth.NewOIDC(context.Background(), cfg.Server.OIDCIssuer, cfg.Server.OIDCJWKSURL,
-			cfg.Server.OIDCAudience, cfg.Server.AllowedOrg)
+			cfg.Server.OIDCAudience, owners)
 	}
 
 	if err := os.MkdirAll(*dataDir, 0o750); err != nil {
@@ -82,13 +83,23 @@ func run() error {
 		slog.Warn("marked interrupted jobs as failed", "count", count)
 	}
 
+	tokens := map[string]string{}
+	for login, owner := range cfg.Server.Owners {
+		if owner.GitHubTokenEnv == "" {
+			continue
+		}
+		tokens[login] = os.Getenv(owner.GitHubTokenEnv)
+		if tokens[login] == "" {
+			slog.Warn("GitHub token variable is empty; approvals are read without a token", "owner", login, "variable", owner.GitHubTokenEnv)
+		}
+	}
 	src := source.New(*dataDir, cfg.Repos)
 	mgr := jobs.NewManager(cfg, store, src, *dataDir)
 	srv := &http.Server{
 		Addr: *listen,
 		Handler: api.New(cfg, store, mgr, src, verifier, github.Client{
 			APIURL: cfg.Server.GitHubAPIURL,
-			Token:  os.Getenv(cfg.Server.GitHubTokenEnv),
+			Tokens: tokens,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		// Submit may fetch from git, so allow a generous write timeout.

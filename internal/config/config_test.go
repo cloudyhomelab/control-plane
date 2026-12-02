@@ -67,7 +67,7 @@ func TestRenderKeepsValuesAsOneArgument(t *testing.T) {
 }
 
 const base = `
-server: { oidc_audience: aud, allowed_org: cloudyhomelab }
+server: { oidc_audience: aud, owners: { cloudyhomelab: {} } }
 repos: { infra: { url: /tmp/x } }
 actions:
 `
@@ -121,6 +121,41 @@ func TestRejects(t *testing.T) {
 			t.Errorf("%s: expected error", name)
 		} else if testing.Verbose() {
 			t.Logf("%s: %v", name, strings.TrimSpace(err.Error()))
+		}
+	}
+}
+
+func TestOwners(t *testing.T) {
+	cfg, err := Parse([]byte(`
+server:
+  oidc_audience: aud
+  owners:
+    cloudyhomelab: { github_token_env: TOKEN_A }
+    some-user:
+actions: {}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if logins := cfg.Server.OwnerLogins(); strings.Join(logins, ",") != "cloudyhomelab,some-user" {
+		t.Errorf("owners = %v", logins)
+	}
+	if cfg.Server.Owners["cloudyhomelab"].GitHubTokenEnv != "TOKEN_A" {
+		t.Errorf("token env = %+v", cfg.Server.Owners)
+	}
+
+	cases := map[string]string{
+		"no owners":         `server: { oidc_audience: aud }`,
+		"empty owners":      `server: { oidc_audience: aud, owners: {} }`,
+		"bad owner login":   `server: { oidc_audience: aud, owners: { "not a login": {} } }`,
+		"old allowed_org":   `server: { oidc_audience: aud, allowed_org: cloudyhomelab, owners: { cloudyhomelab: {} } }`,
+		"old token env":     `server: { oidc_audience: aud, github_token_env: T, owners: { cloudyhomelab: {} } }`,
+		"unknown owner key": `server: { oidc_audience: aud, owners: { cloudyhomelab: { token: T } } }`,
+		"same login twice":  `server: { oidc_audience: aud, owners: { cloudyhomelab: {}, CloudyHomelab: {} } }`,
+	}
+	for name, content := range cases {
+		if _, err := Parse([]byte(content)); err == nil {
+			t.Errorf("%s: expected error", name)
 		}
 	}
 }

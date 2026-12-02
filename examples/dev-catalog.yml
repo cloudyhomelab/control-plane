@@ -1,7 +1,8 @@
 # Minimal catalog for trying the control plane locally with -insecure-dev-auth.
 server:
   oidc_audience: dev
-  allowed_org: cloudyhomelab
+  owners:
+    cloudyhomelab: {}
 
 actions:
   host.uptime:

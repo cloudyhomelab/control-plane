@@ -3,8 +3,9 @@
 server:
   # The audience the calling workflows request their OIDC token for.
   oidc_audience: controlplane
-  # Only tokens from repositories of this GitHub organisation or user are accepted.
-  allowed_org: your-github-org
+  # Only tokens from repositories of these GitHub organisations or users are accepted.
+  owners:
+    your-github-org: {}
 
 actions:
   host.uptime:
