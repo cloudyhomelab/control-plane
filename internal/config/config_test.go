@@ -198,6 +198,7 @@ func TestRejects(t *testing.T) {
 
 		// Host actions.
 		"host without allow":      host(`  a: { steps: [[/bin/true]] }`),
+		"host with null allow":    host(`  a: { steps: [[/bin/true]], allow: ~ }`),
 		"host with refs":          host(`  a: { allowed_refs: [x], steps: [[/bin/true]], allow: [{repository: r}] }`),
 		"host with dir":           host(`  a: { dir: x, steps: [[/bin/true]], allow: [{repository: r}] }`),
 		"host with ref match":     host(`  a: { require_ref_match: true, steps: [[/bin/true]], allow: [{repository: r}] }`),

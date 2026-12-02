@@ -225,7 +225,7 @@ func checkNullAllow(content []byte) error {
 	for index := 0; index+1 < len(actions.Content); index += 2 {
 		allow := mappingValue(actions.Content[index+1], "allow")
 		if allow != nil && allow.Tag == "!!null" {
-			return fmt.Errorf("actions.%s: allow has no rules; leave it out to accept any workflow of the repo", actions.Content[index].Value)
+			return fmt.Errorf("actions.%s: allow has no rules; add one, or in a %s/ file leave allow out to accept any workflow of the repo", actions.Content[index].Value, CatalogDir)
 		}
 	}
 	return nil
