@@ -46,16 +46,6 @@ func TestHostOnlyExample(t *testing.T) {
 	}
 }
 
-func TestDevExample(t *testing.T) {
-	cfg, err := Load("../../examples/dev")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := cfg.Actions["host.disk"]; !ok {
-		t.Error("missing action host.disk")
-	}
-}
-
 func TestReferenceExample(t *testing.T) {
 	cfg, err := Load("../../examples/etc/controlplane")
 	if err != nil {
@@ -97,8 +87,12 @@ func TestReferenceExample(t *testing.T) {
 	if publish == nil || publish.File != "catalog.d/homelab-packer.yml" || cfg.Repos["homelab-packer"].DefaultRef != "refs/heads/main" {
 		t.Errorf("publish = %+v", publish)
 	}
-	if _, ok := cfg.Actions["host.disk"]; !ok {
-		t.Error("missing action host.disk")
+	// Guide section 4 relies on these rules for its 403 and success cases.
+	disk := cfg.Actions["host.disk"]
+	homelab := policy.Claims{"repository": "cloudyhomelab/homelab"}
+	production := policy.Claims{"repository": "cloudyhomelab/homelab", "environment": "production"}
+	if disk == nil || policy.Allowed(disk.Allow, homelab) || !policy.Allowed(disk.Allow, production) {
+		t.Errorf("host.disk allow = %+v", disk)
 	}
 }
 
