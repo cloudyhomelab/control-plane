@@ -48,7 +48,7 @@ func (testIssuer *issuer) sign(t *testing.T, key *rsa.PrivateKey, claims map[str
 
 func TestOIDC(t *testing.T) {
 	iss := newIssuer(t)
-	verifier := NewOIDC(context.Background(), "https://issuer.test", iss.srv.URL, "cp", "cloudyhomelab")
+	verifier := NewOIDC(context.Background(), "https://issuer.test", iss.srv.URL, "cp", []string{"cloudyhomelab", "some-user"})
 	now := time.Now()
 	good := func() map[string]any {
 		return map[string]any{
@@ -71,6 +71,10 @@ func TestOIDC(t *testing.T) {
 	if claims["repository"] != "cloudyhomelab/infra" || claims["run_id"] != "42" {
 		t.Errorf("claims = %v", claims)
 	}
+	personal := with(with(good(), "repository_owner", "some-user"), "repository", "some-user/dotfiles")
+	if _, err := verifier.Verify(context.Background(), iss.sign(t, iss.key, personal)); err != nil {
+		t.Errorf("second owner: %v", err)
+	}
 
 	otherKey, _ := rsa.GenerateKey(rand.Reader, 2048)
 	cases := map[string]string{
@@ -79,6 +83,7 @@ func TestOIDC(t *testing.T) {
 		"expired":        iss.sign(t, iss.key, with(good(), "exp", now.Add(-time.Minute).Unix())),
 		"wrong org":      iss.sign(t, iss.key, with(with(good(), "repository_owner", "evil"), "repository", "evil/infra")),
 		"org mismatch":   iss.sign(t, iss.key, with(good(), "repository", "evil/infra")),
+		"owner mismatch": iss.sign(t, iss.key, with(good(), "repository", "some-user/infra")),
 		"bad signature":  iss.sign(t, otherKey, good()),
 		"garbage":        "not.a.jwt",
 	}
@@ -95,10 +100,13 @@ func with(claims map[string]any, key string, value any) map[string]any {
 }
 
 func TestDev(t *testing.T) {
-	dev := Dev{AllowedOrg: "cloudyhomelab"}
-	claims, err := dev.Verify(context.Background(), DevToken(map[string]string{"repository": "cloudyhomelab/x", "repository_owner": "cloudyhomelab"}))
-	if err != nil || claims["repository"] != "cloudyhomelab/x" {
-		t.Fatalf("%v %v", claims, err)
+	dev := Dev{Owners: []string{"cloudyhomelab", "some-user"}}
+	for _, owner := range dev.Owners {
+		token := DevToken(map[string]string{"repository": owner + "/x", "repository_owner": owner})
+		claims, err := dev.Verify(context.Background(), token)
+		if err != nil || claims["repository"] != owner+"/x" {
+			t.Fatalf("%v %v", claims, err)
+		}
 	}
 	if _, err := dev.Verify(context.Background(), DevToken(map[string]string{"repository": "evil/x", "repository_owner": "evil"})); err == nil {
 		t.Error("expected org rejection")

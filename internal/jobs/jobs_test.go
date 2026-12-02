@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/cloudyhomelab/control-plane/internal/config"
@@ -32,16 +33,19 @@ func setup(t *testing.T, mode string, maxJobs int) *env {
 	t.Helper()
 	origin := testutil.NewTestRepo(t, map[string]string{"tf/fake-mode": mode + "\n"})
 	self, _ := os.Executable()
-	cfg, err := config.Parse([]byte(`
-server: { oidc_audience: aud, allowed_org: cloudyhomelab, cancel_grace: 2s, max_concurrent_jobs: ` + itoa(maxJobs) + ` }
-repos: { infra: { url: ` + origin + ` } }
-env_profiles:
-  fake:
-    secrets: [FAKE_SECRET]
-    set: { ` + testutil.FakeToolEnv + `: "1" }
+	cfg, err := config.LoadFS(fstest.MapFS{
+		config.ServerFile: {Data: []byte(`
+{ oidc_audience: aud, owners: { cloudyhomelab: {} }, cancel_grace: 2s, max_concurrent_jobs: ` + itoa(maxJobs) + ` }
+`)},
+		config.EnvProfilesFile: {Data: []byte(`
+fake:
+  secrets: [FAKE_SECRET]
+  set: { ` + testutil.FakeToolEnv + `: "1" }
+`)},
+		"catalog.d/net.yml": {Data: []byte(`
+repo: { url: ` + origin + `, github: cloudyhomelab/infra }
 actions:
-  net.plan:
-    repo: infra
+  plan:
     dir: tf
     env_profile: fake
     lock: net
@@ -51,14 +55,15 @@ actions:
     steps:
       - [` + self + `, init, -input=false]
       - [` + self + `, plan, -input=false, "-out={{ .job_dir }}/tfplan", "-var=region={{ .region }}"]
-    allow: [{ repository: cloudyhomelab/infra }]
-  net.apply:
-    input_from: net.plan
+  apply:
+    input_from: plan
+    env_profile: fake
+    lock: net
     allowed_refs: ["refs/heads/main"]
     steps:
       - [` + self + `, apply, "{{ .input_dir }}/tfplan"]
-    allow: [{ repository: cloudyhomelab/infra }]
-`))
+`)},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +73,7 @@ actions:
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { store.Close() })
-	src := source.New(data, cfg.Repos)
+	src := source.New(cfg.Repos)
 	mgr := NewManager(cfg, store, src, data)
 	mgr.getenv = func(name string) string {
 		if name == "FAKE_SECRET" {
@@ -84,7 +89,7 @@ func itoa(number int) string { return strconv.Itoa(number) }
 
 func (testEnv *env) submit(t *testing.T, action, inputJobID string) *Job {
 	t.Helper()
-	sha, err := testEnv.src.Resolve(context.Background(), "infra", "refs/heads/main")
+	sha, err := testEnv.src.Resolve(context.Background(), "net", "refs/heads/main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,7 +153,7 @@ func TestPlanThenApply(t *testing.T) {
 		t.Errorf("plan file not written: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(testEnv.mgr.JobDir(plan.ID), "src")); !os.IsNotExist(err) {
-		t.Error("worktree should be removed after job")
+		t.Error("checkout should be removed after job")
 	}
 
 	apply := testEnv.submit(t, "net.apply", plan.ID)
@@ -236,5 +241,43 @@ func TestIdempotencyKeyUnique(t *testing.T) {
 	}
 	if job, err := testEnv.store.ByIdempotencyKey(context.Background(), "cloudyhomelab/infra", "run-1"); err != nil || job == nil {
 		t.Errorf("lookup: %v", err)
+	}
+}
+
+func TestRemoveCheckouts(t *testing.T) {
+	testEnv := setup(t, "ok", 1)
+	checkout := filepath.Join(testEnv.mgr.JobDir("crashed"), "src")
+	if err := os.MkdirAll(filepath.Join(checkout, "tf"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	logFile := testEnv.mgr.LogFile("crashed")
+	if err := os.WriteFile(logFile, []byte("log\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := testEnv.mgr.RemoveCheckouts(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(checkout); !os.IsNotExist(err) {
+		t.Error("leftover checkout not removed")
+	}
+	if _, err := os.Stat(logFile); err != nil {
+		t.Errorf("job log should stay: %v", err)
+	}
+}
+
+func TestFailedCheckoutIsRemoved(t *testing.T) {
+	testEnv := setup(t, "ok", 1)
+	job := &Job{
+		ID: NewID(), Action: "net.plan", Status: Queued, Params: map[string]string{"region": "eu"},
+		Ref: "refs/heads/main", CommitSHA: strings.Repeat("0", 40), LockKey: "net",
+		Repository: "cloudyhomelab/infra", Caller: policy.Claims{"repository": "cloudyhomelab/infra"}, CreatedAt: time.Now(),
+	}
+	if err := testEnv.store.Create(context.Background(), job); err != nil {
+		t.Fatal(err)
+	}
+	testEnv.mgr.Enqueue(job)
+	testEnv.wait(t, job.ID, Failed)
+	if _, err := os.Stat(testEnv.mgr.checkoutDir(job.ID)); !os.IsNotExist(err) {
+		t.Error("checkout of a failed fetch should be removed")
 	}
 }

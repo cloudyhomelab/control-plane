@@ -1,4 +1,5 @@
-// Package source keeps bare git mirrors and checks out per-job worktrees at a fixed commit.
+// Package source resolves refs on a repo's remote and checks out a fresh copy of one commit per
+// job. Nothing is kept between jobs, so every checkout comes from the URL the catalog names now.
 package source
 
 import (
@@ -7,26 +8,23 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
+	"time"
 
 	"github.com/cloudyhomelab/control-plane/internal/config"
 )
 
 var refRE = regexp.MustCompile(`^refs/(heads|tags|pull)/[A-Za-z0-9._/-]+$`)
 
-type Source struct {
-	dir   string
-	repos map[string]*config.Repo
+var shaRE = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
-	mu    sync.Mutex
-	locks map[string]*sync.Mutex
+type Source struct {
+	repos map[string]*config.Repo
 }
 
-func New(dataDir string, repos map[string]*config.Repo) *Source {
-	return &Source{dir: filepath.Join(dataDir, "repos"), repos: repos, locks: map[string]*sync.Mutex{}}
+func New(repos map[string]*config.Repo) *Source {
+	return &Source{repos: repos}
 }
 
 // ValidRef reports whether ref is a full branch, tag or pull ref that is safe to pass to git.
@@ -39,81 +37,76 @@ func (source *Source) DefaultRef(repo string) string {
 	return source.repos[repo].DefaultRef
 }
 
-// Resolve fetches ref from the remote and returns its commit SHA.
+// Resolve asks the remote which commit ref points at.
 func (source *Source) Resolve(ctx context.Context, repo, ref string) (string, error) {
 	if !ValidRef(ref) {
 		return "", fmt.Errorf("invalid ref %q", ref)
 	}
-	unlock := source.lock(repo)
-	defer unlock()
-	if err := source.ensureMirror(ctx, repo); err != nil {
-		return "", err
+	repoConfig, ok := source.repos[repo]
+	if !ok {
+		return "", fmt.Errorf("unknown repo %q", repo)
 	}
-	if _, err := source.git(ctx, repo, "fetch", "--no-tags", "--force", "origin", "+"+ref+":"+ref); err != nil {
-		return "", fmt.Errorf("fetch %s: %w", ref, err)
-	}
-	out, err := source.git(ctx, repo, "rev-parse", "--verify", ref+"^{commit}")
+	// An annotated tag points at a tag object; its peeled line (ref^{}) names the commit.
+	peeled := ref + "^{}"
+	out, err := source.git(ctx, repoConfig, "", "ls-remote", "--", repoConfig.URL, ref, peeled)
 	if err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(out), nil
+	shas := map[string]string{}
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		sha, name, found := strings.Cut(line, "\t")
+		if found && shaRE.MatchString(sha) {
+			shas[name] = sha
+		}
+	}
+	if sha, ok := shas[peeled]; ok {
+		return sha, nil
+	}
+	if sha, ok := shas[ref]; ok {
+		return sha, nil
+	}
+	return "", fmt.Errorf("%s not found on the remote", ref)
 }
 
-// Checkout creates a detached worktree of sha at dest. The sha must have been fetched by Resolve.
+// Checkout fetches just sha from the remote into a new repository at dest and checks it out.
 func (source *Source) Checkout(ctx context.Context, repo, sha, dest string) error {
-	unlock := source.lock(repo)
-	defer unlock()
-	_, err := source.git(ctx, repo, "worktree", "add", "--detach", dest, sha)
-	return err
-}
-
-func (source *Source) Remove(ctx context.Context, repo, dest string) error {
-	unlock := source.lock(repo)
-	defer unlock()
-	if _, err := source.git(ctx, repo, "worktree", "remove", "--force", dest); err != nil {
-		os.RemoveAll(dest)
-		_, err = source.git(ctx, repo, "worktree", "prune")
-		return err
+	if !shaRE.MatchString(sha) {
+		return fmt.Errorf("invalid commit %q", sha)
 	}
-	return nil
-}
-
-func (source *Source) lock(repo string) func() {
-	source.mu.Lock()
-	repoLock, ok := source.locks[repo]
-	if !ok {
-		repoLock = &sync.Mutex{}
-		source.locks[repo] = repoLock
-	}
-	source.mu.Unlock()
-	repoLock.Lock()
-	return repoLock.Unlock
-}
-
-func (source *Source) mirror(repo string) string {
-	return filepath.Join(source.dir, repo+".git")
-}
-
-func (source *Source) ensureMirror(ctx context.Context, repo string) error {
 	repoConfig, ok := source.repos[repo]
 	if !ok {
 		return fmt.Errorf("unknown repo %q", repo)
 	}
-	if _, err := os.Stat(filepath.Join(source.mirror(repo), "HEAD")); err == nil {
-		return nil
-	}
-	if err := os.MkdirAll(source.dir, 0o750); err != nil {
+	if err := os.MkdirAll(dest, 0o750); err != nil {
 		return err
 	}
-	if out, err := exec.CommandContext(ctx, "git", "init", "--bare", "--quiet", source.mirror(repo)).CombinedOutput(); err != nil {
-		return fmt.Errorf("git init: %w: %s", err, out)
+	for _, args := range [][]string{
+		{"init", "--quiet"},
+		{"fetch", "--quiet", "--depth", "1", "--no-tags", "--", repoConfig.URL, sha},
+		{"checkout", "--quiet", "--detach", sha},
+	} {
+		if _, err := source.git(ctx, repoConfig, dest, args...); err != nil {
+			return err
+		}
 	}
-	_, err := source.git(ctx, repo, "remote", "add", "origin", repoConfig.URL)
-	return err
+	return nil
 }
 
-func (source *Source) git(ctx context.Context, repo string, args ...string) (string, error) {
-	repoConfig := source.repos[repo]
+// Remove deletes a checkout.
+func (source *Source) Remove(dest string) error {
+	return os.RemoveAll(dest)
+}
+
+// Bounds the wait for git's helpers (ssh, index-pack) to let go of the output pipes once git
+// itself was killed on cancel.
+const gitWaitDelay = 10 * time.Second
+
+// git runs git in dir. Commands that need no repository pass an empty dir and run in /, so
+// git cannot pick up the config of a repository around the server's working directory.
+func (source *Source) git(ctx context.Context, repoConfig *config.Repo, dir string, args ...string) (string, error) {
+	if dir == "" {
+		dir = "/"
+	}
 	env := []string{"GIT_TERMINAL_PROMPT=0"}
 	if repoConfig.DeployKeyFile != "" {
 		ssh := "ssh -i " + repoConfig.DeployKeyFile + " -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes"
@@ -123,10 +116,12 @@ func (source *Source) git(ctx context.Context, repo string, args ...string) (str
 		env = append(env, "GIT_SSH_COMMAND="+ssh)
 	}
 	var out, stderr bytes.Buffer
-	cmd := exec.CommandContext(ctx, "git", append([]string{"--git-dir", source.mirror(repo)}, args...)...)
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout = &out
 	cmd.Stderr = &stderr
+	cmd.WaitDelay = gitWaitDelay
 	if err := cmd.Run(); err != nil {
 		return "", fmt.Errorf("git %s: %w: %s", args[0], err, strings.TrimSpace(stderr.String()))
 	}

@@ -1,0 +1,9 @@
+# Starting point for /etc/controlplane, with host.yml: two harmless host commands.
+# Replace every your-* value, then check it with `controlplane -config /etc/controlplane -check`.
+
+# The audience the calling workflows request their OIDC token for.
+oidc_audience: controlplane
+
+# Only tokens from repositories of these GitHub organisations or users are accepted.
+owners:
+  your-github-org: {}

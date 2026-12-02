@@ -34,11 +34,11 @@ func main() {
 }
 
 func run() error {
-	cfgFile := flag.String("config", "/etc/controlplane/catalog.yml", "catalog file")
+	cfgDir := flag.String("config", "/etc/controlplane", "config directory")
 	listen := flag.String("listen", "127.0.0.1:8080", "listen address")
 	dataDir := flag.String("data-dir", "/var/lib/controlplane", "state directory")
 	devAuth := flag.Bool("insecure-dev-auth", false, "accept unsigned base64 JSON claims as tokens (loopback only)")
-	check := flag.Bool("check", false, "validate the catalog and exit")
+	check := flag.Bool("check", false, "validate the config directory and exit")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 
@@ -47,25 +47,26 @@ func run() error {
 		return nil
 	}
 
-	cfg, err := config.Load(*cfgFile)
+	cfg, err := config.Load(*cfgDir)
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
 	if *check {
-		fmt.Printf("%s: %d actions OK\n", *cfgFile, len(cfg.Actions))
+		printCheck(*cfgDir, cfg)
 		return nil
 	}
 
+	owners := cfg.Server.OwnerLogins()
 	var verifier auth.Verifier
 	if *devAuth {
 		if !isLoopback(*listen) {
 			return errors.New("-insecure-dev-auth requires a loopback listen address")
 		}
 		slog.Warn("INSECURE dev auth enabled: tokens are not verified")
-		verifier = auth.Dev{AllowedOrg: cfg.Server.AllowedOrg}
+		verifier = auth.Dev{Owners: owners}
 	} else {
 		verifier = auth.NewOIDC(context.Background(), cfg.Server.OIDCIssuer, cfg.Server.OIDCJWKSURL,
-			cfg.Server.OIDCAudience, cfg.Server.AllowedOrg)
+			cfg.Server.OIDCAudience, owners)
 	}
 
 	if err := os.MkdirAll(*dataDir, 0o750); err != nil {
@@ -82,13 +83,30 @@ func run() error {
 		slog.Warn("marked interrupted jobs as failed", "count", count)
 	}
 
-	src := source.New(*dataDir, cfg.Repos)
+	tokens := map[string]string{}
+	for login, owner := range cfg.Server.Owners {
+		if owner.GitHubTokenEnv == "" {
+			continue
+		}
+		tokens[login] = os.Getenv(owner.GitHubTokenEnv)
+		if tokens[login] == "" {
+			slog.Warn("GitHub token variable is empty; approvals are read without a token", "owner", login, "variable", owner.GitHubTokenEnv)
+		}
+	}
+	src := source.New(cfg.Repos)
 	mgr := jobs.NewManager(cfg, store, src, *dataDir)
+	if err := mgr.RemoveCheckouts(); err != nil {
+		return fmt.Errorf("remove leftover checkouts: %w", err)
+	}
+	// Releases up to 0.4.0 kept a mirror of each repo here; nothing reads it any more.
+	if err := os.RemoveAll(filepath.Join(*dataDir, "repos")); err != nil {
+		return fmt.Errorf("remove repo mirrors: %w", err)
+	}
 	srv := &http.Server{
 		Addr: *listen,
 		Handler: api.New(cfg, store, mgr, src, verifier, github.Client{
 			APIURL: cfg.Server.GitHubAPIURL,
-			Token:  os.Getenv(cfg.Server.GitHubTokenEnv),
+			Tokens: tokens,
 		}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		// Submit may fetch from git, so allow a generous write timeout.
@@ -113,6 +131,23 @@ func run() error {
 	srv.Shutdown(shutdownCtx)
 	mgr.Shutdown()
 	return nil
+}
+
+func printCheck(dir string, cfg *config.Config) {
+	counts := map[string]int{}
+	for _, action := range cfg.Actions {
+		counts[action.File]++
+	}
+	for _, file := range cfg.Files {
+		path := filepath.Join(dir, file)
+		switch file {
+		case config.ServerFile, config.EnvProfilesFile:
+			fmt.Printf("%s: OK\n", path)
+		default:
+			fmt.Printf("%s: OK, actions: %d\n", path, counts[file])
+		}
+	}
+	fmt.Printf("%s: OK, actions: %d\n", dir, len(cfg.Actions))
 }
 
 func isLoopback(addr string) bool {

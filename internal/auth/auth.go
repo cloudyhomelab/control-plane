@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -20,16 +21,16 @@ type Verifier interface {
 }
 
 type OIDC struct {
-	verifier   *oidc.IDTokenVerifier
-	allowedOrg string
+	verifier *oidc.IDTokenVerifier
+	owners   []string
 }
 
 // NewOIDC verifies against a JWKS URL directly, so startup needs no network access.
-func NewOIDC(ctx context.Context, issuer, jwksURL, audience, allowedOrg string) *OIDC {
+func NewOIDC(ctx context.Context, issuer, jwksURL, audience string, owners []string) *OIDC {
 	keys := oidc.NewRemoteKeySet(ctx, jwksURL)
 	return &OIDC{
-		verifier:   oidc.NewVerifier(issuer, keys, &oidc.Config{ClientID: audience}),
-		allowedOrg: allowedOrg,
+		verifier: oidc.NewVerifier(issuer, keys, &oidc.Config{ClientID: audience}),
+		owners:   owners,
 	}
 }
 
@@ -42,7 +43,7 @@ func (oidcAuth *OIDC) Verify(ctx context.Context, raw string) (policy.Claims, er
 	if err := tok.Claims(&all); err != nil {
 		return nil, err
 	}
-	return checkOrg(stringClaims(all), oidcAuth.allowedOrg)
+	return checkOwner(stringClaims(all), oidcAuth.owners)
 }
 
 func stringClaims(all map[string]any) policy.Claims {
@@ -55,18 +56,19 @@ func stringClaims(all map[string]any) policy.Claims {
 	return claims
 }
 
-func checkOrg(claims policy.Claims, org string) (policy.Claims, error) {
-	if claims["repository_owner"] != org {
-		return nil, fmt.Errorf("repository_owner %q is not allowed", claims["repository_owner"])
+func checkOwner(claims policy.Claims, owners []string) (policy.Claims, error) {
+	owner := claims["repository_owner"]
+	if !slices.Contains(owners, owner) {
+		return nil, fmt.Errorf("repository_owner %q is not allowed", owner)
 	}
-	if !strings.HasPrefix(claims["repository"], org+"/") {
-		return nil, fmt.Errorf("repository %q is outside %s", claims["repository"], org)
+	if !strings.HasPrefix(claims["repository"], owner+"/") {
+		return nil, fmt.Errorf("repository %q is outside %s", claims["repository"], owner)
 	}
 	return claims, nil
 }
 
 // Dev accepts an unsigned base64url JSON object of claims. Only for loopback testing.
-type Dev struct{ AllowedOrg string }
+type Dev struct{ Owners []string }
 
 func (dev Dev) Verify(_ context.Context, raw string) (policy.Claims, error) {
 	decoded, err := base64.RawURLEncoding.DecodeString(raw)
@@ -77,7 +79,7 @@ func (dev Dev) Verify(_ context.Context, raw string) (policy.Claims, error) {
 	if err := json.Unmarshal(decoded, &all); err != nil {
 		return nil, fmt.Errorf("dev token: %w", err)
 	}
-	return checkOrg(stringClaims(all), dev.AllowedOrg)
+	return checkOwner(stringClaims(all), dev.Owners)
 }
 
 func DevToken(claims map[string]string) string {

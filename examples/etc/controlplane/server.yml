@@ -1,0 +1,10 @@
+oidc_audience: controlplane_cloudyhome
+max_concurrent_jobs: 4
+
+# Only tokens from repositories of these owners (orgs or personal accounts) are accepted.
+# github_token_env names the variable in /etc/controlplane/env holding a token that can read that
+# owner's Actions approvals; public repos work without one.
+owners:
+  cloudyhomelab:
+    github_token_env: CONTROLPLANE_GITHUB_TOKEN_CLOUDYHOMELAB
+  # your-login: {}

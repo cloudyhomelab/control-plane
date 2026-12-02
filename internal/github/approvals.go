@@ -20,10 +20,11 @@ type Approval struct {
 
 type Client struct {
 	APIURL string
-	// Token is optional for public repositories. Private ones need a token that can read
+	// Tokens are keyed by repository owner, because a fine-grained token covers one owner.
+	// They are optional for public repositories; private ones need a token that can read
 	// Actions on the repository.
-	Token string
-	HTTP  *http.Client
+	Tokens map[string]string
+	HTTP   *http.Client
 }
 
 // RunApprovals returns the environment reviews recorded on a workflow run.
@@ -35,8 +36,9 @@ func (client Client) RunApprovals(ctx context.Context, repository, runID string)
 		return nil, err
 	}
 	request.Header.Set("Accept", "application/vnd.github+json")
-	if client.Token != "" {
-		request.Header.Set("Authorization", "Bearer "+client.Token)
+	owner, _, _ := strings.Cut(repository, "/")
+	if token := client.Tokens[owner]; token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
 	}
 	httpClient := client.HTTP
 	if httpClient == nil {

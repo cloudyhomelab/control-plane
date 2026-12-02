@@ -1,0 +1,20 @@
+# No repo block: steps run in an empty job dir, and allow rules name the calling repository.
+actions:
+  uptime:
+    description: Show how long this host has been up
+    timeout: 1m
+    steps:
+      - [/usr/bin/uptime, --pretty]
+    allow:
+      - repository: cloudyhomelab/homelab
+
+  disk:
+    description: Show free space on one mount point
+    timeout: 1m
+    params:
+      mount: { type: enum, values: [/, /tmp], default: / }
+    steps:
+      - [/usr/bin/df, -h, "{{ .mount }}"]
+    allow:
+      - repository: cloudyhomelab/homelab
+        environment: production

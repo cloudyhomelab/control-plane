@@ -1,0 +1,3 @@
+kind: Changed
+body: 'Every job runs in a fresh checkout: the server resolves the ref on the remote at submit, fetches only that commit into the job''s `src/` when the job starts, and deletes it when the job ends. No repo mirror is kept, so a job always fetches from the URL the catalog names now; on startup the server deletes the old `repos/` mirrors and any checkout a crash left behind.'
+time: 2026-12-02T14:00:00.000000000Z

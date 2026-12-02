@@ -31,7 +31,7 @@ jobs:
           systemd-analyze verify /usr/lib/systemd/system/controlplane.service
 
           sudo mkdir -p /etc/controlplane
-          sudo cp /usr/share/doc/controlplane/examples/catalog.yml /etc/controlplane/catalog.yml
+          sudo cp /usr/share/doc/controlplane/examples/server.yml /usr/share/doc/controlplane/examples/host.yml /etc/controlplane/
           sudo systemctl start controlplane
           curl -fsS --retry 10 --retry-connrefused --retry-delay 1 http://127.0.0.1:8080/healthz
 

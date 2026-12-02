@@ -6,20 +6,25 @@ a YAML catalog, with typed parameters, authenticated by GitHub OIDC tokens.
 
 ## How it works
 
-- **Catalog** (`examples/catalog.yml`): each action lists `steps`, argv lists run in order
-  (e.g. `[/usr/local/bin/terraform, plan, "-var=region={{ .region }}"]`). It also names an
-  optional repo and directory, typed `params`, which refs it may run, and `allow` rules over
-  OIDC claims. The catalog owner writes each command exactly; the server adds nothing.
+- **Config directory** (`examples/etc/controlplane/`): `server.yml` and the shared
+  `env_profiles.yml` at the top, `host.yml` for actions that need no repo, and one
+  `catalog.d/<repo>.yml` per repo with its actions. Each action lists `steps`, argv lists run
+  in order (e.g. `[/usr/local/bin/terraform, plan, "-var=region={{ .region }}"]`), and names
+  optionally a directory, typed `params`, which refs it may run, and `allow` rules over OIDC
+  claims. The catalog owner writes each command exactly; the server adds nothing.
 - **Auth**: the runner sends its GitHub OIDC token. The server checks signature, issuer,
-  audience and `repository_owner`, then matches the action's `allow` rules.
-- **Code**: the server clones the repo with its own deploy key and runs the exact commit
-  the ref resolved to at submit time. Callers only choose among `allowed_refs`.
+  audience and that `repository_owner` is in `owners`, then matches the action's `allow`
+  rules. A repo's actions only accept tokens from that repo.
+- **Code**: for each job the server fetches a fresh copy of the exact commit the ref resolved
+  to at submit time, with its own deploy key, and deletes it when the job ends. Callers only
+  choose among `allowed_refs`.
 - **Jobs**: `POST` returns a job id immediately; the runner polls status and log. Jobs with
   the same `lock` run one at a time. Cancel sends SIGINT to the tool's process group.
-- **Chaining jobs**: an action with `input_from: <action>` takes an `input_job_id`. The server
-  checks that job is a succeeded run of that action from the same repo, runs at its commit
-  with its params, and exposes its directory as `{{ .input_dir }}`. That is how terraform
-  apply reads the plan file a plan job wrote to `{{ .job_dir }}/tfplan`.
+- **Chaining jobs**: an action with `input_from: <action>` names another action of its file
+  and takes an `input_job_id`. The server checks that job is a succeeded run of that action
+  from the same repo, runs at its commit with its params and in its `dir`, and exposes its
+  directory as `{{ .input_dir }}`. That is how terraform apply reads the plan file a plan job
+  wrote to `{{ .job_dir }}/tfplan`.
 - **Approvers**: an action may list `approvers` (GitHub logins). Approval still happens in
   GitHub, through the environment gate on the calling job. The server reads that workflow
   run's approvals from the GitHub API and refuses the job unless one of the listed people
@@ -31,28 +36,43 @@ the first element of every step is a literal absolute path, unknown params are r
 `string` params must have an anchored pattern, the child environment is built from scratch,
 and values of `secrets` env vars are scrubbed from logs.
 
-## Writing your catalog
+## Writing your config
 
-`examples/catalog.yml` is a realistic example, not something to deploy as is. Write your own
-catalog (by default the server reads `/etc/controlplane/catalog.yml`) with your repos, actions
-and allow rules, and check it with `controlplane -config catalog.yml -check`.
+`examples/etc/controlplane/` is a realistic example, not something to deploy as is. Write your
+own config directory (by default the server reads `/etc/controlplane`) and check it with
+`controlplane -config /etc/controlplane -check`.
+
+```
+/etc/controlplane/
+├── server.yml            audience, owners, admins, limits; the only required file
+├── env_profiles.yml      environment profiles, shared by all actions
+├── host.yml              actions without a repo: host.<action>
+└── catalog.d/
+    └── myrepo.yml        one repo and its actions: myrepo.<action>
+```
 
 ### Adding a repository
 
-Actions that run code from git refer to an entry under `repos:` by its name:
+Actions that run code from git live in a file of their own under `catalog.d/`. The file name
+is the namespace of their IDs:
 
 ```yaml
-repos:
-  myrepo:                        # local name, used as `repo: myrepo` in actions
-    url: ...                     # where the server fetches the code from
-    default_ref: refs/heads/main # optional; used when a caller sends no ref (default: refs/heads/main)
+# catalog.d/myrepo.yml
+repo:
+  url: ...                     # where the server fetches the code from
+  github: OWNER/REPO           # the only repository whose workflows may call these actions
+  default_ref: refs/heads/main # optional; used when a caller sends no ref (default: refs/heads/main)
 
 actions:
-  some.action:
-    repo: myrepo
+  deploy:                      # ID myrepo.deploy
     allowed_refs: ["refs/heads/main"]
     ...
 ```
+
+`OWNER` must be listed in `owners` in `server.yml`. `allow` rules in this file never name
+`repository`: every rule is bound to `github`, and an action without `allow` accepts any
+workflow of that repository. The loader does not check that `url` and `github` name the same
+repository, so check that when reviewing a new repo file.
 
 The server fetches the repo itself, with its own access, and runs the exact commit it
 resolved. The runner never sends code. Which kind of entry you need depends on whether the
@@ -63,9 +83,9 @@ repo is public.
 Use the HTTPS URL. That's all: no credentials, and TLS verifies that it is really github.com.
 
 ```yaml
-repos:
-  myrepo:
-    url: https://github.com/OWNER/REPO.git
+repo:
+  url: https://github.com/OWNER/REPO.git
+  github: OWNER/REPO
 ```
 
 Check that the server host can reach it:
@@ -109,14 +129,14 @@ read-only. The server can then read that repo and nothing else.
    sudo chmod 600 /etc/controlplane/keys/REPO
    ```
 
-5. Add the entry:
+5. Add the repo block:
 
    ```yaml
-   repos:
-     myrepo:
-       url: git@github.com:OWNER/REPO.git
-       deploy_key_file: /etc/controlplane/keys/REPO
-       known_hosts_file: /etc/controlplane/known_hosts
+   repo:
+     url: git@github.com:OWNER/REPO.git
+     github: OWNER/REPO
+     deploy_key_file: /etc/controlplane/keys/REPO
+     known_hosts_file: /etc/controlplane/known_hosts
    ```
 
 6. Check access the same way the server will fetch:
@@ -151,7 +171,7 @@ command only through an `env_profile`.
 | GET | `/v1/jobs/{id}/logs?offset=N` | raw log bytes; headers `X-Next-Offset`, `X-Job-Status` |
 | POST | `/v1/jobs/{id}/cancel` | cancel a queued or running job |
 
-Callers see only jobs from their own repository, unless a `server.admins` rule matches.
+Callers see only jobs from their own repository, unless an `admins` rule in `server.yml` matches.
 Send `Idempotency-Key` to make retries safe (cpctl does this per workflow run attempt).
 
 ## Using it from a workflow
@@ -163,8 +183,8 @@ pinned to, submits the job, streams the log and fails the step if the job fails.
 ## Running
 
 ```sh
-go run ./cmd/controlplane -config examples/catalog.yml -check      # validate catalog
-go run ./cmd/controlplane -config catalog.yml -data-dir ./data     # serve on 127.0.0.1:8080
+go run ./cmd/controlplane -config examples/etc/controlplane -check   # validate a config directory
+go run ./cmd/controlplane -config ./config -data-dir ./data           # serve on 127.0.0.1:8080
 ```
 
 Run it on the host with `packaging/controlplane.service`, not in a container: it exists for jobs
@@ -177,7 +197,7 @@ For local testing, `-insecure-dev-auth` (loopback only) accepts an unsigned base
 object of claims as the bearer token:
 
 ```sh
-go run ./cmd/controlplane -config examples/dev-catalog.yml -data-dir ./data -insecure-dev-auth &
+go run ./cmd/controlplane -config examples/dev -data-dir ./data -insecure-dev-auth &
 export CONTROLPLANE_URL=http://127.0.0.1:8080
 export CONTROLPLANE_TOKEN=$(go run ./cmd/cpctl dev-token repository=cloudyhomelab/infra ref=refs/heads/main)
 go run ./cmd/cpctl run host.uptime

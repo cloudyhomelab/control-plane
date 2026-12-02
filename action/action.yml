@@ -5,10 +5,10 @@ inputs:
     description: Control plane base URL
     required: true
   audience:
-    description: OIDC audience the control plane expects (server.oidc_audience)
+    description: OIDC audience the control plane expects (oidc_audience in server.yml)
     required: true
   action:
-    description: Catalog action name, e.g. network.plan
+    description: Catalog action ID, e.g. infra.plan
     required: true
   params:
     description: One key=value per line

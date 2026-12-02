@@ -1,0 +1,18 @@
+# Actions without a repo, IDs host.<name>. Repo actions go in catalog.d/<repo>.yml.
+actions:
+  uptime:
+    description: Show how long this host has been up
+    timeout: 1m
+    steps:
+      - [/usr/bin/uptime, --pretty]
+    allow:
+      - repository: your-github-org/your-repo
+
+  uname:
+    description: Show the kernel and architecture of this host
+    timeout: 1m
+    steps:
+      - [/usr/bin/uname, -a]
+    allow:
+      - repository: your-github-org/your-repo
+        ref: refs/heads/main
