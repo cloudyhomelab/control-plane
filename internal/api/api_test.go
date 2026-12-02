@@ -101,7 +101,7 @@ actions:
 	if err != nil {
 		t.Fatal(err)
 	}
-	src := source.New(data, cfg.Repos)
+	src := source.New(cfg.Repos)
 	mgr := jobs.NewManager(cfg, store, src, data)
 	runs := &fakeRuns{approvals: map[string][]github.Approval{}}
 	srv := httptest.NewServer(New(cfg, store, mgr, src, auth.Dev{Owners: []string{"cloudyhomelab"}}, runs).Handler())

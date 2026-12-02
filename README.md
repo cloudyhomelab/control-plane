@@ -15,8 +15,9 @@ a YAML catalog, with typed parameters, authenticated by GitHub OIDC tokens.
 - **Auth**: the runner sends its GitHub OIDC token. The server checks signature, issuer,
   audience and that `repository_owner` is in `owners`, then matches the action's `allow`
   rules. A repo's actions only accept tokens from that repo.
-- **Code**: the server clones the repo with its own deploy key and runs the exact commit
-  the ref resolved to at submit time. Callers only choose among `allowed_refs`.
+- **Code**: for each job the server fetches a fresh copy of the exact commit the ref resolved
+  to at submit time, with its own deploy key, and deletes it when the job ends. Callers only
+  choose among `allowed_refs`.
 - **Jobs**: `POST` returns a job id immediately; the runner polls status and log. Jobs with
   the same `lock` run one at a time. Cancel sends SIGINT to the tool's process group.
 - **Chaining jobs**: an action with `input_from: <action>` names another action of its file

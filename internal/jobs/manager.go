@@ -47,6 +47,24 @@ func NewManager(cfg *config.Config, store *Store, src *source.Source, dataDir st
 
 func (manager *Manager) JobDir(id string) string  { return filepath.Join(manager.dataDir, "jobs", id) }
 func (manager *Manager) LogFile(id string) string { return filepath.Join(manager.JobDir(id), "log") }
+func (manager *Manager) checkoutDir(id string) string {
+	return filepath.Join(manager.JobDir(id), "src")
+}
+
+// RemoveCheckouts deletes the checkouts of every job. Call it before any job runs: a job removes
+// its own checkout when it ends, so any left over belong to jobs a crash interrupted.
+func (manager *Manager) RemoveCheckouts() error {
+	checkouts, err := filepath.Glob(manager.checkoutDir("*"))
+	if err != nil {
+		return err
+	}
+	for _, checkout := range checkouts {
+		if err := manager.src.Remove(checkout); err != nil {
+			return err
+		}
+	}
+	return nil
+}
 
 // Enqueue starts a job that has already been stored as queued.
 func (manager *Manager) Enqueue(job *Job) {
@@ -142,15 +160,16 @@ func (manager *Manager) execute(ctx context.Context, job *Job, action *config.Ac
 	workDir := manager.JobDir(job.ID)
 	if action.Repo != "" {
 		logWriter.Line(fmt.Sprintf("action %s, ref %s, commit %s", job.Action, job.Ref, job.CommitSHA))
-		srcDir := filepath.Join(manager.JobDir(job.ID), "src")
+		srcDir := manager.checkoutDir(job.ID)
+		// Registered first: a checkout that fails part way leaves a directory behind too.
+		defer func() {
+			if err := manager.src.Remove(srcDir); err != nil {
+				slog.Warn("remove checkout", "job", job.ID, "err", err)
+			}
+		}()
 		if err := manager.src.Checkout(ctx, action.Repo, job.CommitSHA, srcDir); err != nil {
 			return ctxStatusOr(ctx, Failed), nil, err
 		}
-		defer func() {
-			if err := manager.src.Remove(context.Background(), action.Repo, srcDir); err != nil {
-				slog.Warn("remove worktree", "job", job.ID, "err", err)
-			}
-		}()
 		workDir = filepath.Join(srcDir, action.Dir)
 	} else {
 		logWriter.Line("action " + job.Action)

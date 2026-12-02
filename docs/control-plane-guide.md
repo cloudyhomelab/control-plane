@@ -48,7 +48,17 @@ Key points:
   streams the log by polling. Long terraform applies do not depend on one HTTP request
   staying open.
 - **State** lives in `<data-dir>`: `controlplane.db` (SQLite: jobs and the audit log),
-  `jobs/<id>/log` (job output), `jobs/<id>/tfplan` (saved plans), `repos/` (git mirrors).
+  `jobs/<id>/log` (job output), `jobs/<id>/tfplan` (saved plans). Nothing removes these; clean
+  up old job directories yourself, but keep any a later `input_from` job still needs.
+- **Every job gets a fresh checkout.** At submit the server asks the remote which commit the
+  ref points at. When the job starts, it fetches just that commit into `jobs/<id>/src` and
+  deletes that directory when the job ends. No copy of a repo is kept between jobs, and on
+  startup the server deletes checkouts left by jobs a crash interrupted.
+  - This needs git 2.26 or newer on the host, and a remote that serves a commit by its hash,
+    as GitHub does.
+  - A commit that no ref reaches any more may not be served: after a force-push, or when a
+    pull request's merge ref is rebuilt before an `input_from` job runs. That job then fails at
+    checkout; submit it again from a fresh run.
 
 ## 2. How catalog entries map to commands
 

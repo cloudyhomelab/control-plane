@@ -93,8 +93,15 @@ func run() error {
 			slog.Warn("GitHub token variable is empty; approvals are read without a token", "owner", login, "variable", owner.GitHubTokenEnv)
 		}
 	}
-	src := source.New(*dataDir, cfg.Repos)
+	src := source.New(cfg.Repos)
 	mgr := jobs.NewManager(cfg, store, src, *dataDir)
+	if err := mgr.RemoveCheckouts(); err != nil {
+		return fmt.Errorf("remove leftover checkouts: %w", err)
+	}
+	// Releases up to 0.4.0 kept a mirror of each repo here; nothing reads it any more.
+	if err := os.RemoveAll(filepath.Join(*dataDir, "repos")); err != nil {
+		return fmt.Errorf("remove repo mirrors: %w", err)
+	}
 	srv := &http.Server{
 		Addr: *listen,
 		Handler: api.New(cfg, store, mgr, src, verifier, github.Client{
