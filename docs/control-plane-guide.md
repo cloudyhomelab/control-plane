@@ -384,12 +384,14 @@ go build -o bin/controlplane ./cmd/controlplane
 go build -o bin/cpctl ./cmd/cpctl
 ```
 
-### Step 2: start the server with the dev config
+### Step 2: start the server with the example config
 
-`examples/dev/` has `host.uptime` and `host.disk` from section 3.
+`examples/etc/controlplane/` has `host.uptime` and `host.disk` from section 3, allowed for
+`cloudyhomelab/homelab`. Its repo actions only contact GitHub when a job is submitted, and
+the warning about an empty GitHub token variable is expected here.
 
 ```sh
-./bin/controlplane -config examples/dev -data-dir ./data \
+./bin/controlplane -config examples/etc/controlplane -data-dir ./data \
   -listen 127.0.0.1:8080 -insecure-dev-auth
 ```
 
@@ -399,7 +401,7 @@ Leave it running and use a second terminal.
 
 ```sh
 export CONTROLPLANE_URL=http://127.0.0.1:8080
-export CONTROLPLANE_TOKEN=$(./bin/cpctl dev-token repository=cloudyhomelab/infra ref=refs/heads/main)
+export CONTROLPLANE_TOKEN=$(./bin/cpctl dev-token repository=cloudyhomelab/homelab ref=refs/heads/main)
 ```
 
 `dev-token` takes any `claim=value` pairs and fills in `repository_owner` from `repository`.
@@ -430,11 +432,11 @@ job d6afe8f282e99935d4919e51 succeeded
 ./bin/cpctl run -p mount=/ host.disk
 
 # with the environment claim it works
-CONTROLPLANE_TOKEN=$(./bin/cpctl dev-token repository=cloudyhomelab/infra environment=production) \
+CONTROLPLANE_TOKEN=$(./bin/cpctl dev-token repository=cloudyhomelab/homelab environment=production) \
   ./bin/cpctl run -p mount=/tmp host.disk
 
 # value outside the enum: expect HTTP 422
-CONTROLPLANE_TOKEN=$(./bin/cpctl dev-token repository=cloudyhomelab/infra environment=production) \
+CONTROLPLANE_TOKEN=$(./bin/cpctl dev-token repository=cloudyhomelab/homelab environment=production) \
   ./bin/cpctl run -p mount=/etc host.disk
 
 # another org: expect HTTP 401
@@ -446,7 +448,7 @@ CONTROLPLANE_TOKEN=$(./bin/cpctl dev-token repository=evil/x) ./bin/cpctl action
 This is exactly what `cpctl` does under the hood:
 
 ```sh
-TOKEN=$(./bin/cpctl dev-token repository=cloudyhomelab/infra)
+TOKEN=$(./bin/cpctl dev-token repository=cloudyhomelab/homelab)
 H="Authorization: Bearer $TOKEN"
 
 curl -s http://127.0.0.1:8080/healthz
@@ -479,10 +481,10 @@ cat data/jobs/<id>/log
 ### Testing a repo-based action locally
 
 For actions in `catalog.d/`, point the repo at a local git directory. The server fetches it
-like a remote. Start from a copy of the dev config:
+like a remote. Start from a copy of the example config:
 
 ```sh
-cp -r examples/dev config && mkdir config/catalog.d
+cp -r examples/etc/controlplane config
 ```
 
 ```yaml
@@ -498,7 +500,15 @@ actions:
       - [/usr/bin/ansible-playbook, -i, inventories/dev, --check, --diff, site.yml]
 ```
 
-Start the server with `-config config` instead of `-config examples/dev`. Commit your changes first. The server runs committed code at the resolved commit, not your
+Start the server with `-config config` instead of `-config examples/etc/controlplane`, and
+call it with a token of the repo named in `github`:
+
+```sh
+CONTROLPLANE_TOKEN=$(./bin/cpctl dev-token repository=cloudyhomelab/infra ref=refs/heads/main) \
+  ./bin/cpctl run infra.check
+```
+
+Commit your changes first. The server runs committed code at the resolved commit, not your
 working tree.
 
 ## 5. Installing and running on the host
