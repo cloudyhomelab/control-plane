@@ -15,8 +15,9 @@ This guide walks through the control plane from the inside out:
 ## 1. How a request becomes a command
 
 The GitHub runner never runs terraform, packer, ansible or anything else. It can only ask
-the control plane to run a **named action** from the catalog (`catalog.yml`). The server
-decides whether the caller may run it, and builds the exact command itself.
+the control plane to run a **named action** from the catalog in the config directory
+(`/etc/controlplane`). The server decides whether the caller may run it, and builds the exact
+command itself.
 
 ```
 GitHub runner                              control plane host
@@ -51,21 +52,46 @@ Key points:
 
 ## 2. How catalog entries map to commands
 
+The config directory holds the server settings and the catalog:
+
+```
+/etc/controlplane/
+├── server.yml            audience, owners, admins, limits; the only required file
+├── env_profiles.yml      environment profiles, shared by all actions
+├── host.yml              actions without a repo, IDs host.<action>
+└── catalog.d/
+    └── infra.yml         one repo and its actions, IDs infra.<action>
+```
+
+An action's ID is its file name (the namespace) and its key, joined by a dot. Both start with a
+lower case letter or digit, followed by lower case letters, digits, `_` and `-`.
+
 Every action is a list of `steps`. Each step is an argv list, run in order. The job stops at
 the first step that exits non-zero. The server adds nothing: no flags, no var files, no
 defaults. What you write is exactly what runs.
 
 ```yaml
-network.plan:
-  repo: infra                       # optional: check out this repo at the pinned commit
-  dir: terraform/network            # optional: run inside <checkout>/terraform/network
-  params:
-    region: { type: enum, values: [eu-west-1, us-east-1] }
-  steps:
-    - [/usr/local/bin/terraform, init, -input=false, -no-color]
-    - [/usr/local/bin/terraform, plan, -input=false, -no-color,
-       "-out={{ .job_dir }}/tfplan", "-var=region={{ .region }}"]
+# catalog.d/infra.yml
+repo:                               # check out this repo at the pinned commit
+  url: https://github.com/cloudyhomelab/infra.git
+  github: cloudyhomelab/infra       # the repository whose workflows may call these actions
+
+actions:
+  plan:                             # ID infra.plan
+    dir: terraform/network          # optional: run inside <checkout>/terraform/network
+    allowed_refs: ["refs/heads/*"]
+    params:
+      region: { type: enum, values: [eu-west-1, us-east-1] }
+    steps:
+      - [/usr/local/bin/terraform, init, -input=false, -no-color]
+      - [/usr/local/bin/terraform, plan, -input=false, -no-color,
+         "-out={{ .job_dir }}/tfplan", "-var=region={{ .region }}"]
 ```
+
+`repo.github` must belong to one of the `owners` in `server.yml`, and one repo has one file.
+The loader does not check that `url` and `github` name the same repository: a file that
+pairs one repo's `github` with another repo's `url` lets the first repo's workflows run the
+second repo's code, so check both lines when reviewing a new repo file.
 
 For `region=eu-west-1` that runs, with no shell:
 
@@ -85,8 +111,8 @@ The rules the server enforces:
   - `{{ .input_dir }}` is the directory of the input job (only for actions with `input_from`,
     see below).
   A template that uses anything else is rejected at startup.
-- **Working directory:** `<checkout>/<dir>` if the action has a `repo`, otherwise the job's
-  own empty directory.
+- **Working directory:** `<checkout>/<dir>` for actions in `catalog.d/`, otherwise (`host.yml`)
+  the job's own empty directory.
 
 What a caller may send is declared in `params`. Unknown params are rejected. Each has a type:
 
@@ -129,38 +155,41 @@ The child environment is built from scratch: only `PATH` and `HOME=<data-dir>/ho
 Anything else comes from the action's `env_profile`:
 
 ```yaml
-env_profiles:
-  aws-prod:
-    pass_through: [AWS_REGION]                            # copied from the server environment
-    secrets: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]   # copied, and scrubbed from logs
-    set: { TF_IN_AUTOMATION: "1" }                        # fixed values
+# env_profiles.yml
+aws-prod:
+  pass_through: [AWS_REGION]                            # copied from the server environment
+  secrets: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY]   # copied, and scrubbed from logs
+  set: { TF_IN_AUTOMATION: "1" }                        # fixed values
 ```
 
 ### Chaining two actions: terraform plan, then apply
 
-An action with `input_from: <action>` reads the output of an earlier job of that action:
+An action with `input_from: <action>` reads the output of an earlier job of another action in
+the same file:
 
 ```yaml
-network.apply:
-  input_from: network.plan
-  allowed_refs: ["refs/heads/main"]
-  require_ref_match: true
-  steps:
-    - [/usr/local/bin/terraform, init, -input=false, -no-color]
-    - [/usr/local/bin/terraform, apply, -input=false, -no-color, "{{ .input_dir }}/tfplan"]
-  allow:
-    - { repository: cloudyhomelab/infra, ref: refs/heads/main, environment: production }
+  apply:                            # ID infra.apply, next to plan in catalog.d/infra.yml
+    input_from: plan
+    allowed_refs: ["refs/heads/main"]
+    require_ref_match: true
+    steps:
+      - [/usr/local/bin/terraform, init, -input=false, -no-color]
+      - [/usr/local/bin/terraform, apply, -input=false, -no-color, "{{ .input_dir }}/tfplan"]
+    allow:
+      - { ref: refs/heads/main, environment: production }
 ```
 
-The caller passes the plan job's id (`cpctl run -input-job <id> network.apply`). The server:
+The caller passes the plan job's id (`cpctl run -input-job <id> infra.apply`). The server:
 
-1. Checks the job exists, belongs to the caller's repository, is a `network.plan` job, and
+1. Checks the job exists, belongs to the caller's repository, is an `infra.plan` job, and
    `succeeded`.
 2. Runs the apply at **the plan's ref and commit**, so `init` sees the same code.
 3. Sets `{{ .input_dir }}` to that plan job's directory, where it wrote `tfplan`.
-4. Takes `repo`, and unless set, `dir`, `env_profile` and `lock`, from `network.plan`.
+4. Runs in **the plan's `dir`**. The apply action may not set its own.
 5. Uses **the plan job's params**. The apply action declares none, a call that sends params is
    refused, and templates like `{{ .region }}` get the values the plan ran with.
+
+`env_profile`, `lock`, `timeout` and every other setting come from the apply action itself.
 
 `allowed_refs` still applies to the inherited ref, so a plan made from a pull request can't
 be applied here. `require_ref_match: true` also makes the token's own ref match it, so a PR
@@ -183,9 +212,12 @@ The path must be absolute. The server refuses to start if the first element of a
 
 ### Step 2: add the action to the catalog
 
+`uptime` needs no code from a repo, so it goes in `host.yml`:
+
 ```yaml
+# /etc/controlplane/host.yml
 actions:
-  host.uptime:
+  uptime:
     description: Show how long the control plane host has been up
     timeout: 1m
     steps:
@@ -196,13 +228,15 @@ actions:
 
 What each line does:
 
-- `host.uptime` is the name the runner uses. Pick any `group.verb` style name.
+- `uptime` in `host.yml` gives the ID `host.uptime`, the name the runner uses.
 - `steps` has one step: the exact argv. No shell.
-- There is no `repo`, so nothing is checked out and the step runs in an empty job
-  directory. Callers cannot pass a `ref` to this action.
-- `timeout` makes the job get SIGINT, then SIGKILL after `server.cancel_grace` (60s by default).
-- `allow` lists who may call it. At least one rule is required. With no rules nobody can
-  call it, and an empty rule is rejected at startup.
+- `host.yml` actions have no repo, so nothing is checked out and the step runs in an empty
+  job directory. Callers cannot pass a `ref` to this action, and `dir`, `allowed_refs`,
+  `require_ref_match` and `input_from` are rejected.
+- `timeout` makes the job get SIGINT, then SIGKILL after `cancel_grace` in `server.yml` (60s
+  by default).
+- `allow` lists who may call it. In `host.yml` at least one rule is required, since no repo
+  limits the callers; a missing or empty `allow`, or an empty rule, is rejected at startup.
 
 ### Step 3: decide who is allowed
 
@@ -230,11 +264,16 @@ allow:
 Claims you can match on: `repository`, `repository_owner`, `ref`, `ref_type`, `event_name`,
 `environment`, `workflow_ref`, `job_workflow_ref`, `actor`, `sub`.
 
+In a `catalog.d/` file, rules never name `repository`: the loader adds `repo.github` to every
+rule, so the file's actions only ever accept that repository's workflows. Write `allow` only to
+add conditions; an action without `allow` accepts any workflow of the repo. An empty `allow`,
+or one whose rules are all commented out, is rejected rather than read as "anyone".
+
 Tip: `environment` is the strongest gate. It is only in the token when the job declares
 `environment: production`, and GitHub's environment protection rules (required reviewers,
 branch restrictions) apply before the job gets a token.
 
-Separately, `server.owners` rejects every token from a repository whose owner (org or personal
+Separately, `owners` in `server.yml` rejects every token from a repository whose owner (org or personal
 account) it does not list, before any rule is checked.
 
 #### Requiring specific approvers
@@ -244,10 +283,10 @@ the environment's reviewers are set in the calling repository, which the catalog
 control. To decide in the catalog who must have approved, list them:
 
 ```yaml
-homelab.apply:
-  approvers: [binarycodes]
-  allow:
-    - { repository: cloudyhomelab/homelab, ref: refs/heads/main, environment: production }
+  apply:                            # in catalog.d/homelab.yml: homelab.apply
+    approvers: [binarycodes]
+    allow:
+      - { ref: refs/heads/main, environment: production }
 ```
 
 Approval still happens in GitHub: the job waits at the environment gate and a reviewer clicks
@@ -269,20 +308,20 @@ can read Actions on the repo and name its variable under the repo's owner. A fin
 covers one owner, so each owner names its own:
 
 ```yaml
-server:
-  owners:
-    cloudyhomelab:
-      github_token_env: CONTROLPLANE_GITHUB_TOKEN_CLOUDYHOMELAB   # value goes in /etc/controlplane/env
+# server.yml
+owners:
+  cloudyhomelab:
+    github_token_env: CONTROLPLANE_GITHUB_TOKEN_CLOUDYHOMELAB   # value goes in /etc/controlplane/env
 ```
 
-`server.github_api_url` defaults to `https://api.github.com`; change it for GitHub Enterprise.
+`github_api_url` in `server.yml` defaults to `https://api.github.com`; change it for GitHub Enterprise.
 
 ### Step 4 (optional): add parameters
 
 A variant that takes a validated argument:
 
 ```yaml
-  host.disk:
+  disk:                             # in host.yml: host.disk
     description: Show free space on one mount point
     params:
       mount: { type: enum, values: [/, /tmp], default: / }
@@ -297,15 +336,19 @@ The caller sends `mount=/tmp`. Anything outside the enum gets HTTP 422. Prefer `
 you must use `string`, give it a tight `pattern`, and don't let it start with `-` unless the
 program handles that safely.
 
-### Step 5: validate the catalog
+### Step 5: validate the config
 
 ```sh
-controlplane -config catalog.yml -check
-# catalog.yml: 5 actions OK
+controlplane -config /etc/controlplane -check
+# /etc/controlplane/server.yml: OK
+# /etc/controlplane/host.yml: OK, actions: 2
+# /etc/controlplane/catalog.d/infra.yml: OK, actions: 2
+# /etc/controlplane: OK, actions: 4
 ```
 
 Every mistake (unknown field, relative path, template using an undeclared param, missing
-`allow`) is reported with the action name. The systemd unit runs this check before every start.
+`allow` in `host.yml`, a stray file in `catalog.d/`) is reported with the file, and the action
+name when it is about an action. The systemd unit runs this check before every start.
 
 ### Step 6: make sure the binary exists where the server runs
 
@@ -314,7 +357,7 @@ Install it on the control plane host with the system package manager. `uptime` c
 
 ### Step 7: reload
 
-The catalog is read at startup. Restart the service (`systemctl restart controlplane`).
+The config directory is read at startup. Restart the service (`systemctl restart controlplane`).
 Jobs running at that moment get SIGINT and are marked cancelled.
 
 ## 4. Testing by hand on your machine (no GitHub)
@@ -331,12 +374,12 @@ go build -o bin/controlplane ./cmd/controlplane
 go build -o bin/cpctl ./cmd/cpctl
 ```
 
-### Step 2: start the server with the dev catalog
+### Step 2: start the server with the dev config
 
-`examples/dev-catalog.yml` has `host.uptime` and `host.disk` from section 3.
+`examples/dev/` has `host.uptime` and `host.disk` from section 3.
 
 ```sh
-./bin/controlplane -config examples/dev-catalog.yml -data-dir ./data \
+./bin/controlplane -config examples/dev -data-dir ./data \
   -listen 127.0.0.1:8080 -insecure-dev-auth
 ```
 
@@ -425,24 +468,27 @@ cat data/jobs/<id>/log
 
 ### Testing a repo-based action locally
 
-For actions with a `repo`, point the repo at a local git directory. The server fetches it
-like a remote:
+For actions in `catalog.d/`, point the repo at a local git directory. The server fetches it
+like a remote. Start from a copy of the dev config:
+
+```sh
+cp -r examples/dev config && mkdir config/catalog.d
+```
 
 ```yaml
-repos:
-  infra:
-    url: /home/you/src/infra          # local path works; ssh URL in production
+# config/catalog.d/infra.yml
+repo:
+  url: /home/you/src/infra          # local path works; ssh URL in production
+  github: cloudyhomelab/infra
 actions:
-  web.check:
-    repo: infra
+  check:                            # ID infra.check
     dir: ansible
     allowed_refs: ["refs/heads/*"]
     steps:
       - [/usr/bin/ansible-playbook, -i, inventories/dev, --check, --diff, site.yml]
-    allow: [{ repository: cloudyhomelab/app }]
 ```
 
-Commit your changes first. The server runs committed code at the resolved commit, not your
+Start the server with `-config config` instead of `-config examples/dev`. Commit your changes first. The server runs committed code at the resolved commit, not your
 working tree.
 
 ## 5. Installing and running on the host
@@ -492,15 +538,18 @@ sudo usermod -aG docker controlplane   # docker builds (effectively root on the 
 
 ### Step 3: prepare the config directory
 
-Start from your own catalog, or from the example with two harmless host commands (packaged at
-`/usr/share/doc/controlplane/examples/catalog.yml`, in the repo as `examples/host-catalog.yml`)
-and replace its `your-*` values:
+Start from your own config, or from the example with two harmless host commands
+(`server.yml` and `host.yml`, packaged in `/usr/share/doc/controlplane/examples/`, in the repo
+as `examples/host-only/`) and replace their `your-*` values:
 
 ```sh
-sudo mkdir -p /etc/controlplane/keys
-sudo cp /usr/share/doc/controlplane/examples/catalog.yml /etc/controlplane/catalog.yml
-sudoedit /etc/controlplane/catalog.yml
+sudo mkdir -p /etc/controlplane/keys /etc/controlplane/catalog.d
+sudo cp /usr/share/doc/controlplane/examples/server.yml /usr/share/doc/controlplane/examples/host.yml /etc/controlplane/
+sudoedit /etc/controlplane/server.yml /etc/controlplane/host.yml
 ```
+
+Each repo whose code the server runs gets its own file in `catalog.d/` (section 2);
+`examples/etc/controlplane/` in the repo shows a full directory.
 
 Deploy key, for repo-based actions. Create a read-only deploy key for each repo on GitHub
 (repo Settings > Deploy keys, leave "Allow write access" off):
@@ -527,10 +576,10 @@ A variable only reaches a command if an `env_profile` used by that action lists 
 reads the GitHub token variables itself, for approvals; no command sees them unless a profile
 lists them.
 
-### Step 4: validate the catalog
+### Step 4: validate the config
 
 ```sh
-sudo -u controlplane /usr/bin/controlplane -config /etc/controlplane/catalog.yml -check
+sudo -u controlplane /usr/bin/controlplane -config /etc/controlplane -check
 ```
 
 The unit also runs this before every start.
@@ -553,7 +602,7 @@ journalctl -u controlplane -f
   [Service]
   Environment=CONTROLPLANE_LISTEN=192.0.2.10:8080
   ```
-- It reads the catalog from `CONTROLPLANE_CONFIG` (default `/etc/controlplane/catalog.yml`).
+- It reads the config directory from `CONTROLPLANE_CONFIG` (default `/etc/controlplane`).
   Point it elsewhere with `Environment=CONTROLPLANE_CONFIG=...` in the same drop-in; paths
   under `/home` are hidden by `ProtectHome=yes`.
 - `TimeoutStopSec=90` gives terraform time to release state locks when the service stops.
@@ -577,13 +626,12 @@ If you'd rather not expose it, use self-hosted runners on the same network and p
 
 ### Step 7: set the audience
 
-In `catalog.yml`:
+In `server.yml`:
 
 ```yaml
-server:
-  oidc_audience: controlplane_cloudyhome   # any string; must match the workflow
-  owners:
-    cloudyhomelab: {}                      # orgs and personal accounts whose repos may call
+oidc_audience: controlplane_cloudyhome   # any string; must match the workflow
+owners:
+  cloudyhomelab: {}                      # orgs and personal accounts whose repos may call
 ```
 
 Workflows must ask GitHub for a token with this exact audience (the `audience` input below).
@@ -592,7 +640,7 @@ This stops a token minted for another service from being replayed here.
 ### Step 8: test it on the host before wiring up GitHub
 
 Section 4 works on the host too: run a second instance with `-insecure-dev-auth` next to the
-service. It runs your real catalog as the service user, so deploy keys, `/dev/kvm`, docker
+service. It runs your real config as the service user, so deploy keys, `/dev/kvm`, docker
 access and the env file are all exercised. Leave the systemd unit as it is.
 
 The package installs `cpctl` next to the server. Without it:
@@ -607,7 +655,7 @@ state with the service (Ctrl-C stops it):
 
 ```sh
 sudo systemd-run --pty --uid=controlplane -p EnvironmentFile=-/etc/controlplane/env \
-  /usr/bin/controlplane -config /etc/controlplane/catalog.yml \
+  /usr/bin/controlplane -config /etc/controlplane \
   -data-dir /var/lib/controlplane/dev -listen 127.0.0.1:8081 -insecure-dev-auth
 ```
 
@@ -633,7 +681,7 @@ What this does not test:
   real token, so the first workflow run in section 6 covers that.
 - **Actions with `approvers`**. The server reads the approvals of the token's `run_id` from
   the GitHub API, and a dev token has no real run behind it, so these are refused. Test the rest
-  of such an action with a copy of the catalog that leaves `approvers` out.
+  of such an action with a copy of the config directory that leaves `approvers` out.
 
 Stop the dev instance when you're done. Unverified tokens are accepted for as long as it runs,
 even on loopback.
@@ -724,7 +772,7 @@ and an `apply` job on main that runs in the `production` environment and passes 
 | Symptom | Cause |
 |---|---|
 | `no OIDC token available` | Workflow is missing `permissions: id-token: write`. |
-| `401 invalid token` | Audience mismatch between workflow and `server.oidc_audience`, repo whose owner is not in `owners`, or an expired token. The server log says which. |
+| `401 invalid token` | Audience mismatch between workflow and `oidc_audience` in `server.yml`, repo whose owner is not in `owners`, or an expired token. The server log says which. |
 | `403 forbidden` | No `allow` rule matched. Compare with `select * from audit order by id desc limit 5`, which records repository and subject. A common miss: `environment` is only in the token if the job declares `environment:`. |
 | `403 approval_required` | Action has `approvers`, but the calling job does not declare an `environment:`. |
 | `403 not_approved` | No one in `approvers` approved the job's environment in that run. The message says who did approve, if anyone. |
@@ -737,4 +785,4 @@ and an `apply` job on main that runs in the `production` environment and passes 
 | Job `failed`, exit code N | A step failed. The log shows which command and its output. |
 | Job `timed_out` | Raise the action's `timeout`. |
 | Job `failed: interrupted by server restart` | The server restarted while the job was queued or running. Jobs are never re-run automatically. |
-| Server won't start | Run `controlplane -config catalog.yml -check`. It names the action and the problem. |
+| Server won't start | Run `controlplane -config /etc/controlplane -check`. It names the file, the action and the problem. |
