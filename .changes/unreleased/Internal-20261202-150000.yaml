@@ -1,3 +1,0 @@
-kind: Internal
-body: 'The README and the guide test locally against `examples/etc/controlplane`, the example config the package ships, instead of a separate dev config.'
-time: 2026-12-02T15:00:00.000000000Z
