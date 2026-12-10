@@ -739,9 +739,10 @@ even on loopback.
 
 `action/action.yml` in this repo:
 
-1. Sets up Go (from this repo's `go.mod`).
-2. Builds `cpctl` from the action's own checkout.
-3. Runs `cpctl run <action>` with your inputs. `cpctl`:
+1. Downloads the `cpctl` of the release the `uses:` ref names (a release tag, or the commit
+   SHA a release tag points at), and checks it against the release's `SHA256SUMS` and its
+   `cpctl version`. Any other ref, such as a branch or `./action`, fails the step.
+2. Runs `cpctl run <action>` with your inputs. `cpctl`:
    - asks the runner for an OIDC token (`ACTIONS_ID_TOKEN_REQUEST_URL`, needs
      `permissions: id-token: write`) with your `audience`,
    - submits the job with an `Idempotency-Key` of run id, attempt, job and action, so a
@@ -750,8 +751,7 @@ even on loopback.
    - writes `job_id` and `status` to the step outputs,
    - exits with the job's exit code, so a failed job fails the step,
    - on workflow cancel (SIGINT), cancels the job on the server.
-
-4. When the job succeeded and `results` is set, runs `cpctl result` for each name into a fresh
+3. When the job succeeded and `results` is set, runs `cpctl result` for each name into a fresh
    directory under `$RUNNER_TEMP`, and appends `step-summary` to `$GITHUB_STEP_SUMMARY` in a
    code block. A failed job downloads nothing.
 
