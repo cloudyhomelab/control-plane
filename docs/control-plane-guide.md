@@ -761,10 +761,10 @@ Inputs: `server`, `audience`, `action`, `params` (one `key=value` per line), `re
 
 For a line-by-line walkthrough of the `uses:` step, see `github-action-uses.md` in this folder.
 
-### Step 1: let other repos use the action
+### Step 1: keep the action's repo public
 
-If `cloudyhomelab/control-plane` is private: in its GitHub settings, go to Actions > General >
-Access and choose "Accessible from repositories in the 'cloudyhomelab' organization".
+`cloudyhomelab/control-plane` must stay public: the action lists its tags and downloads the
+release `cpctl` without a token. See "Things to know" in `github-action-uses.md`.
 
 ### Step 2: add a workflow to the calling repo
 
