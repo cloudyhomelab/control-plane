@@ -1,0 +1,1 @@
+Adds job results: a catalog action declares the files its job writes, a caller downloads them with `cpctl result` or the new endpoint, and the GitHub action can fetch them into a directory and put one in the step summary.
