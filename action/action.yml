@@ -22,6 +22,14 @@ inputs:
     description: Job id whose output this action reads (actions with input_from)
     required: false
     default: ""
+  results:
+    description: Result files to download after the job succeeds, one name per line (the action's catalog results)
+    required: false
+    default: ""
+  step-summary:
+    description: One of results, appended to the step summary in a code block when the job succeeds
+    required: false
+    default: ""
 outputs:
   job_id:
     description: Control plane job id
@@ -29,6 +37,9 @@ outputs:
   status:
     description: Final job status
     value: ${{ steps.run.outputs.status }}
+  results-dir:
+    description: Directory holding the downloaded results, under their own names
+    value: ${{ steps.results.outputs.results-dir }}
 runs:
   using: composite
   steps:
@@ -59,3 +70,15 @@ runs:
         [[ -n "$CP_REF" ]] && args+=(-ref "$CP_REF")
         [[ -n "$CP_INPUT_JOB" ]] && args+=(-input-job "$CP_INPUT_JOB")
         "$RUNNER_TEMP/cpctl" run "${args[@]}" "$CP_ACTION"
+    # Runs only when the job succeeded: a failed run step skips it.
+    - id: results
+      name: Download results
+      if: inputs.results != '' || inputs.step-summary != ''
+      shell: bash
+      env:
+        CONTROLPLANE_URL: ${{ inputs.server }}
+        CONTROLPLANE_AUDIENCE: ${{ inputs.audience }}
+        CP_JOB_ID: ${{ steps.run.outputs.job_id }}
+        CP_RESULTS: ${{ inputs.results }}
+        CP_STEP_SUMMARY: ${{ inputs.step-summary }}
+      run: bash "$GITHUB_ACTION_PATH/download-results.sh"

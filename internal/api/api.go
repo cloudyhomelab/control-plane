@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -42,6 +43,7 @@ func (server *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/actions/{name}/jobs", server.authed(server.submit))
 	mux.HandleFunc("GET /v1/jobs/{id}", server.authed(server.withJob(server.getJob)))
 	mux.HandleFunc("GET /v1/jobs/{id}/logs", server.authed(server.withJob(server.getLogs)))
+	mux.HandleFunc("GET /v1/jobs/{id}/results/{name}", server.authed(server.withJob(server.getResult)))
 	mux.HandleFunc("POST /v1/jobs/{id}/cancel", server.authed(server.withJob(server.cancel)))
 	return logRequests(mux)
 }
@@ -313,6 +315,35 @@ func (server *Server) getLogs(writer http.ResponseWriter, request *http.Request,
 	writer.Header().Set("X-Next-Offset", strconv.FormatInt(next, 10))
 	writer.Header().Set("X-Job-Status", string(job.Status))
 	writer.Write(chunk)
+	return nil
+}
+
+// getResult serves a file the job wrote in its job dir, if the job's action declares it.
+func (server *Server) getResult(writer http.ResponseWriter, request *http.Request, claims policy.Claims, job *jobs.Job) error {
+	name := request.PathValue("name")
+	action, ok := server.cfg.Actions[job.Action]
+	if !ok || !action.HasResult(name) {
+		return errf(http.StatusNotFound, "not_found", "%s has no result %q", job.Action, name)
+	}
+	if !job.Status.Done() {
+		return errf(http.StatusConflict, "not_done", "job is %s", job.Status)
+	}
+	file, err := server.mgr.OpenResult(job.ID, name)
+	if errors.Is(err, jobs.ErrNoResult) {
+		return errf(http.StatusNotFound, "not_found", "job did not write %q", name)
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	writer.Header().Set("Content-Type", "application/octet-stream")
+	size := strconv.FormatInt(info.Size(), 10)
+	writer.Header().Set("Content-Length", size)
+	io.Copy(writer, file)
 	return nil
 }
 

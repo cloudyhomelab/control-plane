@@ -49,7 +49,8 @@ Key points:
   staying open.
 - **State** lives in `<data-dir>`: `controlplane.db` (SQLite: jobs and the audit log),
   `jobs/<id>/log` (job output), `jobs/<id>/tfplan` (saved plans). Nothing removes these; clean
-  up old job directories yourself, but keep any a later `input_from` job still needs.
+  up old job directories yourself, but keep any a later `input_from` job still needs, or whose
+  `results` a caller may still download.
 - **Every job gets a fresh checkout.** At submit the server asks the remote which commit the
   ref points at. When the job starts, it fetches just that commit into `jobs/<id>/src` and
   deletes that directory when the job ends. No copy of a repo is kept between jobs, and on
@@ -205,6 +206,30 @@ The caller passes the plan job's id (`cpctl run -input-job <id> infra.apply`). T
 be applied here. `require_ref_match: true` also makes the token's own ref match it, so a PR
 workflow can't apply a main plan. Terraform itself refuses a plan that is stale, for example
 when the state changed since the plan or the plan was already applied.
+
+### Results: files a caller downloads
+
+`results` lists files the job writes in `{{ .job_dir }}` that its caller may download:
+
+```yaml
+  plan:
+    steps:
+      - ...
+      - [/bin/sh, -c, '/usr/local/bin/terraform show -no-color "$1/tfplan" > "$1/plan.txt"',
+         sh, "{{ .job_dir }}"]
+    results: [plan.txt]
+```
+
+- Each name is a plain file name: no `/`, not hidden (so no `.` or `..`), listed once. `log`
+  and `src` are taken by the server.
+- Only listed names can be downloaded; nothing else in the job directory leaves the server.
+- `GET /v1/jobs/{id}/results/{name}` (`cpctl result JOB_ID NAME [-o PATH]`) is authorized like
+  the job's log: callers of the job's repository, and admins.
+  - 404 if the job's action does not list the name, or the job did not write it as a regular
+    file. A symlink is never followed.
+  - 409 while the job is queued or running.
+  - Otherwise the file's bytes as written, also for a failed job. An empty file is a result.
+- A result stays downloadable as long as its job directory exists.
 
 ## 3. Adding and allowing a new command: `uptime`
 
@@ -467,6 +492,8 @@ curl -s -H "$H" http://127.0.0.1:8080/v1/jobs/$JOB
 curl -s -i -H "$H" "http://127.0.0.1:8080/v1/jobs/$JOB/logs?offset=0"
 #   X-Next-Offset: pass this as ?offset= on the next call
 #   X-Job-Status:  once this is done and the body is empty, you have the whole log
+# a file the action lists in results, once the job is done (cpctl result $JOB NAME -o FILE)
+curl -s -o plan.txt -H "$H" http://127.0.0.1:8080/v1/jobs/$JOB/results/plan.txt
 curl -s -X POST -H "$H" http://127.0.0.1:8080/v1/jobs/$JOB/cancel
 ```
 
@@ -712,9 +739,10 @@ even on loopback.
 
 `action/action.yml` in this repo:
 
-1. Sets up Go (from this repo's `go.mod`).
-2. Builds `cpctl` from the action's own checkout.
-3. Runs `cpctl run <action>` with your inputs. `cpctl`:
+1. Downloads the `cpctl` of the release the `uses:` ref names (a release tag, or the commit
+   SHA a release tag points at), and checks it against the release's `SHA256SUMS` and its
+   `cpctl version`. Any other ref, such as a branch or `./action`, fails the step.
+2. Runs `cpctl run <action>` with your inputs. `cpctl`:
    - asks the runner for an OIDC token (`ACTIONS_ID_TOKEN_REQUEST_URL`, needs
      `permissions: id-token: write`) with your `audience`,
    - submits the job with an `Idempotency-Key` of run id, attempt, job and action, so a
@@ -723,16 +751,20 @@ even on loopback.
    - writes `job_id` and `status` to the step outputs,
    - exits with the job's exit code, so a failed job fails the step,
    - on workflow cancel (SIGINT), cancels the job on the server.
+3. When the job succeeded and `results` is set, runs `cpctl result` for each name into a fresh
+   directory under `$RUNNER_TEMP`, and appends `step-summary` to `$GITHUB_STEP_SUMMARY` in a
+   code block. A failed job downloads nothing.
 
 Inputs: `server`, `audience`, `action`, `params` (one `key=value` per line), `ref`,
-`input-job`. Outputs: `job_id`, `status`.
+`input-job`, `results` (one name per line), `step-summary` (one of `results`). Outputs:
+`job_id`, `status`, `results-dir`.
 
 For a line-by-line walkthrough of the `uses:` step, see `github-action-uses.md` in this folder.
 
-### Step 1: let other repos use the action
+### Step 1: keep the action's repo public
 
-If `cloudyhomelab/control-plane` is private: in its GitHub settings, go to Actions > General >
-Access and choose "Accessible from repositories in the 'cloudyhomelab' organization".
+`cloudyhomelab/control-plane` must stay public: the action lists its tags and downloads the
+release `cpctl` without a token. See "Things to know" in `github-action-uses.md`.
 
 ### Step 2: add a workflow to the calling repo
 
@@ -785,7 +817,8 @@ isn't allowed, the step fails with `HTTP 403 forbidden: caller may not invoke ho
 `examples/workflows/homelab.yml` shows the full pattern: a `plan` job on every push and PR,
 and an `apply` job on main that runs in the `production` environment and passes the plan's
 `job_id` as `input-job` to `homelab.apply`. How the server checks and runs the apply is described under
-"Chaining two actions" in section 2. Reviewers read the plan in the plan job's log.
+"Chaining two actions" in section 2. The plan job downloads its `plan.txt` result into the step
+summary, where reviewers read it before approving.
 
 ## 7. Troubleshooting
 
@@ -801,6 +834,8 @@ and an `apply` job on main that runs in the `production` environment and passes 
 | `422 invalid_params` | Value outside the enum or pattern, missing required param, or unknown param. |
 | `422 ref_not_allowed` / `ref_unresolved` | Ref not in `allowed_refs`, or the server can't fetch it (deploy key, known_hosts, branch name). |
 | `422 input_required` | Action has `input_from` but no `input_job_id` was passed. |
+| `404` on a result | The action does not list that name in `results`, or the job did not write it. |
+| `409 not_done` | A result was asked for before the job finished. |
 | `409 input_*` | Input job did not succeed, belongs to another action, or ran a different ref. |
 | Job `failed`, exit code N | A step failed. The log shows which command and its output. |
 | Job `timed_out` | Raise the action's `timeout`. |

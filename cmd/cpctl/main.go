@@ -25,6 +25,7 @@ const usage = `usage:
   cpctl run [-p key=value]... [-ref REF] [-input-job ID] [-no-wait] ACTION
   cpctl status JOB_ID
   cpctl logs JOB_ID
+  cpctl result JOB_ID NAME [-o PATH]   a file the job declared as a result, to PATH or stdout
   cpctl cancel JOB_ID
   cpctl dev-token key=value...   token for a server started with -insecure-dev-auth
   cpctl version
@@ -69,6 +70,8 @@ func main() {
 		err = apiClient.printJSON("GET", "/v1/jobs/"+arg(args), nil)
 	case "logs":
 		_, err = apiClient.stream(context.Background(), arg(args))
+	case "result":
+		err = apiClient.result(args)
 	case "cancel":
 		err = apiClient.printJSON("POST", "/v1/jobs/"+arg(args)+"/cancel", nil)
 	default:
@@ -411,6 +414,29 @@ func (apiClient *client) run(args []string) (int, error) {
 		return *final.ExitCode, nil
 	}
 	return 1, nil
+}
+
+func (apiClient *client) result(args []string) error {
+	flagSet := flag.NewFlagSet("result", flag.ExitOnError)
+	outPath := flagSet.String("o", "", "write to this file instead of stdout")
+	// Accept -o before and after the positional arguments.
+	var positional []string
+	for flagSet.Parse(args); flagSet.NArg() > 0; flagSet.Parse(args) {
+		positional, args = append(positional, flagSet.Arg(0)), flagSet.Args()[1:]
+	}
+	if len(positional) != 2 {
+		return errors.New("expected JOB_ID and NAME")
+	}
+	jobID, name := url.PathEscape(positional[0]), url.PathEscape(positional[1])
+	_, content, err := apiClient.do(context.Background(), "GET", "/v1/jobs/"+jobID+"/results/"+name, nil, nil)
+	if err != nil {
+		return err
+	}
+	if *outPath == "" {
+		_, err = os.Stdout.Write(content)
+		return err
+	}
+	return os.WriteFile(*outPath, content, 0o644)
 }
 
 // stream copies the job log to stdout until the job is done, then returns its final state.

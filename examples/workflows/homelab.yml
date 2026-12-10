@@ -24,7 +24,7 @@ jobs:
       job_id: ${{ steps.plan.outputs.job_id }}
     steps:
       - id: plan
-        uses: cloudyhomelab/control-plane/action@v0.1.0
+        uses: cloudyhomelab/control-plane/action@v1.1.0
         with:
           server: ${{ env.CP_SERVER }}
           audience: ${{ env.CP_AUDIENCE }}
@@ -32,6 +32,9 @@ jobs:
           ref: ${{ github.ref }}
           params: |
             dir=terraform/vms
+          # The plan's text on the run's summary page, for whoever approves the apply.
+          results: plan.txt
+          step-summary: plan.txt
 
   apply:
     if: github.event_name == 'push'
@@ -42,7 +45,7 @@ jobs:
       group: homelab-terraform
       cancel-in-progress: false
     steps:
-      - uses: cloudyhomelab/control-plane/action@v0.1.0
+      - uses: cloudyhomelab/control-plane/action@v1.1.0
         with:
           server: ${{ env.CP_SERVER }}
           audience: ${{ env.CP_AUDIENCE }}

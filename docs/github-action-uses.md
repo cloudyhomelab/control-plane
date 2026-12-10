@@ -48,6 +48,8 @@ inputs:
   params:   { default: "" }
   ref:      { default: "" }
   input-job: { default: "" }
+  results:  { default: "" }
+  step-summary: { default: "" }
 ```
 
 Each key under `with:` sets one of these. Inside the action they are read as
@@ -109,6 +111,20 @@ From there `cpctl`:
 3. Streams the job log into the step output.
 4. Exits with the job's exit code, so a failed job fails the step.
 
+**Step 3: download results.** Runs only when `results` or `step-summary` is set, and only
+after the job succeeded: a failed job fails step 2, so nothing is downloaded and no summary is
+written. `results` and `step-summary` reach the script `action/download-results.sh` through
+env like the other inputs. It:
+
+1. Reads `results`, one name per line, ignoring blank lines and surrounding spaces. A name
+   with `/` or a leading `.`, or a `step-summary` not among `results`, fails the step.
+2. Creates a fresh directory under `$RUNNER_TEMP` and runs
+   `cpctl result <job_id> <name> -o <dir>/<name>` for each name. A name the action does not
+   declare, or a file the job did not write, fails the step.
+3. Writes the directory to the `results-dir` output.
+4. Appends the `step-summary` file to `$GITHUB_STEP_SUMMARY` in a fenced code block, with a
+   fence longer than any run of backticks in the file.
+
 ## 4. Getting results back
 
 The action declares outputs that map to what `cpctl` writes to `$GITHUB_OUTPUT`:
@@ -117,6 +133,7 @@ The action declares outputs that map to what `cpctl` writes to `$GITHUB_OUTPUT`:
 outputs:
   job_id: { value: ${{ steps.run.outputs.job_id }} }
   status: { value: ${{ steps.run.outputs.status }} }
+  results-dir: { value: ${{ steps.results.outputs.results-dir }} }
 ```
 
 That's how a workflow hands the plan's id to the apply job:
@@ -137,6 +154,25 @@ apply:
         action: network.apply
         input-job: ${{ needs.plan.outputs.job_id }}
 ```
+
+Files come back through `results`. The action's catalog entry must list each name under its
+own `results`:
+
+```yaml
+- id: plan
+  uses: cloudyhomelab/control-plane/action@v1.1.0
+  with:
+    action: homelab.plan
+    results: |
+      plan.txt
+    step-summary: plan.txt                     # the plan, readable on the run's summary page
+- run: grep -q 'No changes' "$RESULTS_DIR/plan.txt"
+  env:
+    RESULTS_DIR: ${{ steps.plan.outputs.results-dir }}
+```
+
+`results-dir` keeps each file under its own name. Pass it to later steps through env, as
+above, rather than interpolating it into a script.
 
 ## 5. Things to know
 

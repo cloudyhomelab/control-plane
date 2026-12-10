@@ -1,0 +1,3 @@
+kind: Added
+body: 'Results: a catalog action lists `results`, files its job writes in `{{ .job_dir }}`, and a caller of the same repository downloads them once the job is done, with `GET /v1/jobs/{id}/results/{name}` or `cpctl result JOB_ID NAME [-o PATH]`. The action takes `results` (one name per line), downloads them after a successful job into the directory its `results-dir` output names, and appends the `step-summary` one to the step summary in a code block.'
+time: 2026-12-10T09:17:11.921376278Z

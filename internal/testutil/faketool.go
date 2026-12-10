@@ -53,6 +53,14 @@ func RunFakeTool() {
 				os.WriteFile(out, []byte("PLAN"), 0o644)
 			}
 		}
+	case "touch":
+		for _, file := range args[1:] {
+			os.WriteFile(file, nil, 0o644)
+		}
+	case "mkdir":
+		os.Mkdir(args[1], 0o755)
+	case "link":
+		os.Symlink(args[1], args[2])
 	case "apply":
 		planContent, err := os.ReadFile(args[len(args)-1])
 		if err != nil || string(planContent) != "PLAN" {

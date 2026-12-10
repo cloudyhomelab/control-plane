@@ -64,6 +64,7 @@ actions:
     lock: net
     allowed_refs: ["refs/heads/*"]
     params: { region: { type: enum, values: [eu, us] } }
+    results: [tfplan]
     steps:
       - [` + self + `, init]
       - [` + self + `, plan, "-out={{ .job_dir }}/tfplan", "-var=region={{ .region }}"]
@@ -84,6 +85,15 @@ actions:
       - [` + self + `, check, "{{ .target }}"]
     env_profile: fake
     params: { target: { type: enum, values: [disk, mem] } }
+    allow: [{ repository: cloudyhomelab/app }]
+  report:
+    steps:
+      - [` + self + `, plan, "-out={{ .job_dir }}/report.md"]
+      - [` + self + `, touch, "{{ .job_dir }}/empty"]
+      - [` + self + `, link, "{{ .job_dir }}/log", "{{ .job_dir }}/linked"]
+      - [` + self + `, mkdir, "{{ .job_dir }}/subdir"]
+    env_profile: fake
+    results: [report.md, empty, linked, missing, subdir]
     allow: [{ repository: cloudyhomelab/app }]
   gated:
     steps:
@@ -290,6 +300,37 @@ func TestCommandAction(t *testing.T) {
 	testHarness.expect(422, otherRepo, "POST", "/v1/actions/host.check/jobs", `{"ref":"refs/heads/main","params":{"target":"disk"}}`)
 	testHarness.expect(422, otherRepo, "POST", "/v1/actions/host.check/jobs", `{"params":{"target":"/etc/passwd"}}`)
 	testHarness.expect(403, infraPush, "POST", "/v1/actions/host.check/jobs", `{"params":{"target":"disk"}}`)
+}
+
+func TestResults(t *testing.T) {
+	testHarness := newHarness(t, "ok")
+	job := decodeJob(t, testHarness.expect(202, otherRepo, "POST", "/v1/actions/host.report/jobs", `{}`))
+	if done := testHarness.waitDone(otherRepo, job.ID); done.Status != jobs.Succeeded {
+		t.Fatalf("status %s", done.Status)
+	}
+	results := "/v1/jobs/" + job.ID + "/results/"
+	if body := testHarness.expect(200, otherRepo, "GET", results+"report.md", ""); string(body) != "PLAN" {
+		t.Errorf("report.md = %q", body)
+	}
+	if body := testHarness.expect(200, otherRepo, "GET", results+"empty", ""); len(body) != 0 {
+		t.Errorf("empty = %q", body)
+	}
+	testHarness.expect(200, admin, "GET", results+"report.md", "")
+	testHarness.expect(404, infraPush, "GET", results+"report.md", "") // caller of another repository
+	testHarness.expect(404, otherRepo, "GET", results+"log", "")       // in the job dir, not declared
+	testHarness.expect(404, otherRepo, "GET", results+"missing", "")   // declared, not written
+	testHarness.expect(404, otherRepo, "GET", results+"linked", "")    // a symlink is not followed
+	testHarness.expect(404, otherRepo, "GET", results+"subdir", "")    // not a regular file
+	testHarness.expect(404, otherRepo, "GET", results+"..%2Flog", "")  // not a declared name
+}
+
+func TestResultOfRunningJob(t *testing.T) {
+	testHarness := newHarness(t, "hang")
+	job := decodeJob(t, testHarness.expect(202, infraPush, "POST", "/v1/actions/net.plan/jobs", `{"params":{"region":"eu"}}`))
+	testHarness.expect(409, infraPush, "GET", "/v1/jobs/"+job.ID+"/results/tfplan", "")
+	testHarness.expect(404, infraPush, "GET", "/v1/jobs/"+job.ID+"/results/nope", "")
+	testHarness.expect(202, infraPush, "POST", "/v1/jobs/"+job.ID+"/cancel", "")
+	testHarness.waitDone(infraPush, job.ID)
 }
 
 func TestApprovers(t *testing.T) {
