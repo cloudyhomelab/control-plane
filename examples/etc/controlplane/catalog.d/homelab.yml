@@ -19,6 +19,9 @@ actions:
     steps:
       - [/usr/local/bin/terraform, "-chdir={{ .dir }}", init, -input=false, -no-color]
       - [/usr/local/bin/terraform, "-chdir={{ .dir }}", plan, -input=false, -no-color, "-out={{ .job_dir }}/tfplan"]
+      # The plan as text, for the caller's step summary. sh only redirects; both paths are argv.
+      - [/bin/sh, -c, '/usr/local/bin/terraform -chdir="$1" show -no-color "$2/tfplan" > "$2/plan.txt"', sh, "{{ .dir }}", "{{ .job_dir }}"]
+    results: [plan.txt]
     allow:
       - event_name: [pull_request, push]
 

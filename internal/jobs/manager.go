@@ -5,11 +5,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/cloudyhomelab/control-plane/internal/config"
@@ -49,6 +51,32 @@ func (manager *Manager) JobDir(id string) string  { return filepath.Join(manager
 func (manager *Manager) LogFile(id string) string { return filepath.Join(manager.JobDir(id), "log") }
 func (manager *Manager) checkoutDir(id string) string {
 	return filepath.Join(manager.JobDir(id), "src")
+}
+
+// ErrNoResult means the job dir holds no regular file of that name.
+var ErrNoResult = errors.New("no such result")
+
+// OpenResult opens a file the job wrote in its job dir. The job's steps choose what is there,
+// so a symlink is refused rather than followed out of the job dir, and a FIFO cannot block the open.
+func (manager *Manager) OpenResult(id, name string) (*os.File, error) {
+	resultPath := filepath.Join(manager.JobDir(id), name)
+	file, err := os.OpenFile(resultPath, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ELOOP) {
+		return nil, ErrNoResult
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		file.Close()
+		return nil, ErrNoResult
+	}
+	return file, nil
 }
 
 // RemoveCheckouts deletes the checkouts of every job. Call it before any job runs: a job removes

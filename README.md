@@ -25,6 +25,9 @@ a YAML catalog, with typed parameters, authenticated by GitHub OIDC tokens.
   from the same repo, runs at its commit with its params and in its `dir`, and exposes its
   directory as `{{ .input_dir }}`. That is how terraform apply reads the plan file a plan job
   wrote to `{{ .job_dir }}/tfplan`.
+- **Results**: an action may list `results`, file names its job writes in `{{ .job_dir }}`.
+  Once the job is done a caller of the same repository downloads them with `cpctl result`, or
+  the action's `results` input; nothing else in the job directory leaves the server.
 - **Approvers**: an action may list `approvers` (GitHub logins). Approval still happens in
   GitHub, through the environment gate on the calling job. The server reads that workflow
   run's approvals from the GitHub API and refuses the job unless one of the listed people
@@ -169,6 +172,7 @@ command only through an `env_profile`.
 | POST | `/v1/actions/{name}/jobs` | `{"ref", "params", "input_job_id"}` → 202 job |
 | GET | `/v1/jobs/{id}` | job status |
 | GET | `/v1/jobs/{id}/logs?offset=N` | raw log bytes; headers `X-Next-Offset`, `X-Job-Status` |
+| GET | `/v1/jobs/{id}/results/{name}` | bytes of a declared result; 404 if undeclared or not written, 409 until the job is done |
 | POST | `/v1/jobs/{id}/cancel` | cancel a queued or running job |
 
 Callers see only jobs from their own repository, unless an `admins` rule in `server.yml` matches.
@@ -179,6 +183,8 @@ Send `Idempotency-Key` to make retries safe (cpctl does this per workflow run at
 See `examples/workflows/homelab.yml`. The workflow needs `permissions: id-token: write`;
 the `action/` composite downloads the release `cpctl` for the tag or release commit SHA it is
 pinned to, submits the job, streams the log and fails the step if the job fails. Cancelling the workflow cancels the job.
+Its `results` input downloads declared results into `results-dir`, and `step-summary` adds one
+of them to the step summary.
 
 ## Running
 

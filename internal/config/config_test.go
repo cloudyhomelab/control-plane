@@ -184,6 +184,12 @@ func TestRejects(t *testing.T) {
 		"input_dir without input_from": host(`  a: { steps: [[/bin/cat, "{{ .input_dir }}/x"]], allow: [{repository: r}] }`),
 		"reserved param":               host(`  a: { params: { job_dir: { type: enum, values: [x] } }, steps: [[/bin/true]], allow: [{repository: r}] }`),
 		"bad approver login":           host(`  a: { steps: [[/bin/true]], approvers: ["not a login"], allow: [{repository: r}] }`),
+		"result with a slash":          host(`  a: { steps: [[/bin/true]], results: [out/x], allow: [{repository: r}] }`),
+		"result going up":              host(`  a: { steps: [[/bin/true]], results: [..], allow: [{repository: r}] }`),
+		"hidden result":                host(`  a: { steps: [[/bin/true]], results: [.env], allow: [{repository: r}] }`),
+		"empty result name":            host(`  a: { steps: [[/bin/true]], results: [""], allow: [{repository: r}] }`),
+		"reserved result":              host(`  a: { steps: [[/bin/true]], results: [log], allow: [{repository: r}] }`),
+		"result listed twice":          host(`  a: { steps: [[/bin/true]], results: [x.patch, x.patch], allow: [{repository: r}] }`),
 		"unknown env profile":          host(`  a: { env_profile: nope, steps: [[/bin/true]], allow: [{repository: r}] }`),
 		"dotted action name":           host(`  a.b: { steps: [[/bin/true]], allow: [{repository: r}] }`),
 		"upper-case action name":       host(`  Plan: { steps: [[/bin/true]], allow: [{repository: r}] }`),
@@ -285,5 +291,18 @@ owners:
 		if _, err := loadFiles(map[string]string{ServerFile: content}); err == nil {
 			t.Errorf("%s: expected error", name)
 		}
+	}
+}
+
+func TestResults(t *testing.T) {
+	cfg, err := loadFiles(withServer(map[string]string{
+		HostFile: "actions:\n  a: { steps: [[/bin/true]], results: [summary.md, fix..patch], allow: [{repository: r}] }\n",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	action := cfg.Actions["host.a"]
+	if !action.HasResult("summary.md") || !action.HasResult("fix..patch") || action.HasResult("log") {
+		t.Errorf("results = %v", action.Results)
 	}
 }

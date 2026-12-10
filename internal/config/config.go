@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"text/template"
@@ -90,6 +91,8 @@ type Action struct {
 	// Approvers are GitHub logins. If set, the calling job must run in a GitHub environment,
 	// and one of them must have approved that environment in the caller's workflow run.
 	Approvers []string `yaml:"approvers"`
+	// Results are files the job writes in its job dir that callers may download.
+	Results []string `yaml:"results"`
 
 	templates [][]*template.Template
 }
@@ -261,6 +264,9 @@ func (cfg *Config) validateAction(action *Action) error {
 			return fmt.Errorf("approvers: %q is not a GitHub login", login)
 		}
 	}
+	if err := validateResults(action.Results); err != nil {
+		return err
+	}
 	if action.Timeout.Duration == 0 {
 		action.Timeout.Duration = time.Hour
 	}
@@ -288,6 +294,30 @@ func validateRules(rules []policy.Rule) error {
 		}
 	}
 	return nil
+}
+
+// Server-owned entries of a job dir; a result of the same name would collide with them.
+var reservedResults = map[string]bool{"log": true, "src": true}
+
+func validateResults(names []string) error {
+	seen := map[string]bool{}
+	for _, name := range names {
+		switch {
+		case name == "" || strings.ContainsAny(name, "/\\\x00") || strings.HasPrefix(name, "."):
+			return fmt.Errorf("results: %q must be a plain file name, not hidden", name)
+		case reservedResults[name]:
+			return fmt.Errorf("results: %q is reserved", name)
+		case seen[name]:
+			return fmt.Errorf("results: %q is listed twice", name)
+		}
+		seen[name] = true
+	}
+	return nil
+}
+
+// HasResult reports whether name is one of the action's declared results.
+func (action *Action) HasResult(name string) bool {
+	return slices.Contains(action.Results, name)
 }
 
 var loginPattern = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$`)
